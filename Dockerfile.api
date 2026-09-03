@@ -18,7 +18,7 @@ COPY packages/form-builder/package.json ./packages/form-builder/package.json
 COPY packages/types/package.json ./packages/types/package.json
 COPY packages/tsconfig/package.json ./packages/tsconfig/package.json
 COPY packages/eslint-config/package.json ./packages/eslint-config/package.json
-RUN --mount=type=cache,id=s/b7d62d37-3298-43b2-a345-3b953ed05994-pnpm,target=/pnpm/store pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile
 
 COPY . .
 RUN pnpm --filter=api build
