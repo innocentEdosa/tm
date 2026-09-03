@@ -1,4 +1,4 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, ilike, or } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { roles } from "../db/schema/roles";
 import { departments } from "../db/schema/departments";
@@ -22,6 +22,30 @@ export async function departmentIsActive(tenantDb: Db, departmentId: string): Pr
     .from(departments)
     .where(and(eq(departments.id, departmentId), eq(departments.status, "active")));
   return !!row;
+}
+
+/** CSV bulk-import (Team Members) — a CSV realistically contains a human-readable role name, not an
+ * id, so the bulk-import route resolves `roleName` → `roleId` itself rather than asking the client
+ * to know ids. `ilike` with no wildcards in `name` does an exact, case-insensitive match — deliberately
+ * NOT a substring/fuzzy match: an unmatched name is a genuine row-level import error ("Role 'Sales
+ * Rep' not found"), never a side effect that silently picks the "closest" role. Never auto-creates a
+ * role from a CSV value — see this same reasoning on `findDepartmentByName` below. */
+export async function findRoleByName(tenantDb: Db, name: string): Promise<{ id: string; name: string } | null> {
+  const [row] = await tenantDb.select({ id: roles.id, name: roles.name }).from(roles).where(ilike(roles.name, name.trim()));
+  return row ?? null;
+}
+
+/** CSV bulk-import (Team Members) — same "resolve a human-readable name, never auto-create" reasoning
+ * as `findRoleByName` above, additionally scoped to `status: 'active'` to match `departmentIsActive`'s
+ * own rule (an archived department's name should report the identical "not found or not active" story
+ * a CSV author would get from mistyping the name entirely — there's no useful distinction to surface
+ * between the two here). */
+export async function findDepartmentByName(tenantDb: Db, name: string): Promise<{ id: string; name: string } | null> {
+  const [row] = await tenantDb
+    .select({ id: departments.id, name: departments.name })
+    .from(departments)
+    .where(and(ilike(departments.name, name.trim()), eq(departments.status, "active")));
+  return row ?? null;
 }
 
 /** Spec 013, archive capability — a "full soft-delete": archiving is blocked while the member is

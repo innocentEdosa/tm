@@ -90,7 +90,10 @@ export function AiAssistantLauncher({ subdomain }: { subdomain: string }) {
         const created = await createConversation(subdomain);
         conversationId = created.data.id;
       }
-      const context = pageContext.formKey || pageContext.courseId ? { formKey: pageContext.formKey, courseId: pageContext.courseId } : undefined;
+      const context =
+        pageContext.formKey || pageContext.courseId || pageContext.tnaExerciseId
+          ? { formKey: pageContext.formKey, courseId: pageContext.courseId, tnaExerciseId: pageContext.tnaExerciseId }
+          : undefined;
       const res = await sendMessage(conversationId, content, subdomain, context);
       // The route returns `toolExecution` as a sibling of `message`, not nested inside it (unlike
       // GET /ai/conversations/:id, which joins it onto each message server-side) — merge it in here
@@ -175,7 +178,13 @@ export function AiAssistantLauncher({ subdomain }: { subdomain: string }) {
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between border-b border-border pb-3">
             <p className="text-xs text-slate-500">
-              {pageContext.formKey ? `Viewing: ${pageContext.formKey} form` : pageContext.courseId ? "Viewing: this course" : "General assistant"}
+              {pageContext.formKey
+                ? `Viewing: ${pageContext.formKey} form`
+                : pageContext.courseId
+                  ? "Viewing: this course"
+                  : pageContext.tnaExerciseId
+                    ? "Viewing: this TNA exercise"
+                    : "General assistant"}
             </p>
             <button type="button" className="text-xs font-medium text-cta hover:underline" onClick={handleNewConversation}>
               New conversation

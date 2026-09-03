@@ -4,6 +4,21 @@ import { sql } from "drizzle-orm";
 type TenantDb = { execute: (query: ReturnType<typeof sql>) => Promise<{ rows: unknown[] }> };
 
 /**
+ * Per-request memoization, keyed by the `tenantDb` object's own identity rather than by
+ * `request`/`userId` alone — every request gets a brand-new Drizzle instance in
+ * `plugins/tenant-context.ts`'s `onRequest` hook, and every call site in this codebase that checks a
+ * permission (the `requirePermission`/`requireAnyPermission` preHandlers, plus every inline call —
+ * `tenant-assessment-routes.ts`, `tenant-course-routes.ts`, `course-service.ts`, `tenant-quiz-routes.ts`
+ * — all pass that exact same per-request `tenantDb`/`ctx.db` reference through, never a copy) already
+ * shares that one object for the whole request. A `WeakMap` keyed on it means the cache needs no
+ * plumbing through any call site's signature, and is dropped for garbage collection the moment the
+ * request (and its `tenantDb`) goes out of scope — nothing to explicitly clear. Caching the `Promise`
+ * itself (not just its resolved value) also dedupes concurrent calls made before the first one
+ * resolves, not just sequential ones.
+ */
+const permissionCheckCache = new WeakMap<TenantDb, Map<string, Promise<boolean>>>();
+
+/**
  * Shared by `requirePermission`/`requireAnyPermission` and by any route that needs to branch on a
  * permission check itself rather than just gate access (e.g. the course list/detail routes decide
  * whether to apply their learner-visibility filter based on whether the caller holds
@@ -15,16 +30,31 @@ export async function userHasAnyPermission(
   userId: string,
   permissionKeys: string[],
 ): Promise<boolean> {
-  const rows = await tenantDb.execute(sql`
-    SELECT 1
-    FROM user_roles ur
-    JOIN role_permissions rp ON rp.role_id = ur.role_id
-    JOIN permissions p ON p.id = rp.permission_id
-    WHERE ur.user_id = ${userId}
-      AND p.key IN ${permissionKeys}
-    LIMIT 1
-  `);
-  return rows.rows.length > 0;
+  let requestCache = permissionCheckCache.get(tenantDb);
+  if (!requestCache) {
+    requestCache = new Map();
+    permissionCheckCache.set(tenantDb, requestCache);
+  }
+
+  // Order-independent — `["a","b"]` and `["b","a"]` are the same check.
+  const cacheKey = `${userId}:${[...permissionKeys].sort().join(",")}`;
+  const cached = requestCache.get(cacheKey);
+  if (cached) return cached;
+
+  const pending = (async () => {
+    const rows = await tenantDb.execute(sql`
+      SELECT 1
+      FROM user_roles ur
+      JOIN role_permissions rp ON rp.role_id = ur.role_id
+      JOIN permissions p ON p.id = rp.permission_id
+      WHERE ur.user_id = ${userId}
+        AND p.key IN ${permissionKeys}
+      LIMIT 1
+    `);
+    return rows.rows.length > 0;
+  })();
+  requestCache.set(cacheKey, pending);
+  return pending;
 }
 
 /**

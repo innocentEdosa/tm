@@ -185,7 +185,7 @@ export async function revertCourseForAttachment(tenantDb: Db, attachment: FileAt
     await revertToDraftIfPublished(tenantDb, attachment.entityId);
   } else if (attachment.entityType === "content_item") {
     const item = await resolveContentItem(tenantDb, attachment.entityId);
-    if (item) await revertToDraftIfPublished(tenantDb, item.courseId);
+    if (item?.courseId) await revertToDraftIfPublished(tenantDb, item.courseId);
   }
 }
 
@@ -248,7 +248,7 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
             createdByUserId: request.user!.id,
           })
           .returning();
-        await revertToDraftIfPublished(request.tenantDb, item.courseId);
+        if (item.courseId) await revertToDraftIfPublished(request.tenantDb, item.courseId);
         return reply.code(201).send({ success: true, data: await toResponseRow(request.tenantDb, created) });
       }
 
@@ -599,7 +599,7 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
           createdByUserId: request.user!.id,
         })
         .returning();
-      await revertToDraftIfPublished(request.tenantDb, item.courseId);
+      if (item.courseId) await revertToDraftIfPublished(request.tenantDb, item.courseId);
 
       return reply.code(201).send({ success: true, data: await toResponseRow(request.tenantDb, created) });
     },

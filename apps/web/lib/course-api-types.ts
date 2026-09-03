@@ -58,6 +58,57 @@ export interface Course {
   updatedAt: string;
 }
 
+/** Quiz & Assessment Module — mirrors `AssessmentQuestion`
+ * (apps/api/src/course-content/content-item-payload-validation.ts) exactly. `id`/`points` are
+ * populated server-side (`normalizeAssessmentQuestions`) on every save, so the frontend can treat
+ * them as always-present for any question round-tripped through the API; only ever `undefined` for
+ * a question object being freshly authored client-side and not yet saved. */
+export type AssessmentQuestionType = "multiple_choice" | "true_false" | "scenario" | "fill_in_blank";
+
+/** The literal token marking one blank inside a `fill_in_blank` question's `text` — each occurrence
+ * is one blank, in left-to-right order, matched positionally against `correctAnswers`. */
+export const FILL_IN_BLANK_TOKEN = "___";
+
+export interface AssessmentQuestion {
+  id?: string;
+  type: AssessmentQuestionType;
+  /** Defaults to `true` when absent. An optional (`false`) question left unanswered is excluded
+   * entirely from scoring. */
+  required?: boolean;
+  /** For `fill_in_blank`, contains one `FILL_IN_BLANK_TOKEN` per blank, in order. */
+  text: string;
+  /** `multiple_choice`/`scenario`: the answer choices. `fill_in_blank`: the full word bank shown to
+   * the learner (every `correctAnswers` entry plus any extra distractors), shuffled at play time. */
+  choices?: string[];
+  /** "Answer with image" — parallel to `choices` (same index). `multiple_choice`/`scenario` only. */
+  choiceImageAttachmentIds?: (string | null)[];
+  /** "Multiple answer" — accepts more than one correct choice, graded via `correctAnswers`. */
+  allowMultipleAnswers?: boolean;
+  /** Shuffles choice/word-bank order per learner. */
+  randomizeChoices?: boolean;
+  /** Admin-facing time estimate for this question, in minutes — informational only. */
+  estimatedMinutes?: number;
+  imageAttachmentId?: string;
+  videoAttachmentId?: string;
+  audioAttachmentId?: string;
+  correctAnswer: string;
+  /** The answer key for `allowMultipleAnswers` (a subset of `choices`, order-independent) and
+   * `fill_in_blank` (one entry per blank, order matters) questions. */
+  correctAnswers?: string[];
+  explanation?: string;
+  points?: number;
+}
+
+/** `type: "test"` only — see `QuizSettings` (content-item-payload-validation.ts). */
+export interface QuizSettings {
+  passingScorePercent?: number;
+  timeLimitMinutes?: number;
+  maxAttempts?: number;
+  /** Result Screen — custom learner-facing messages shown after submit; either left unset falls back
+   * to a built-in default. */
+  resultMessages?: { passed?: string; failed?: string };
+}
+
 export interface ContentItemPayload {
   url?: string;
   body?: string;
@@ -71,6 +122,10 @@ export interface ContentItemPayload {
    * exists yet. A valid DRAFT-only placeholder; the backend refuses to let a lesson in this state be
    * published (`course-service.ts`'s `updateLesson`). */
   uploadPending?: boolean;
+  /** `type: "test"` (and, unstructured/legacy, `"assignment"`) only. */
+  questions?: AssessmentQuestion[];
+  /** `type: "test"` only. */
+  settings?: QuizSettings;
 }
 
 export interface ContentItem {
@@ -80,6 +135,8 @@ export interface ContentItem {
   description: string | null;
   payload: ContentItemPayload;
   status: ContentStatus;
+  /** Quiz & Assessment Module — optional link to a Business Objective; only ever set for `type: "test"`. */
+  businessObjectiveId: string | null;
   createdBy: UserRef | null;
   createdAt: string;
   updatedBy: UserRef | null;
@@ -146,6 +203,32 @@ export function flattenCourseOutline(curriculum: Curriculum): ContentItem[] {
     }
   }
   return items;
+}
+
+/** One section of the Standard Course Preview's curriculum accordion (`CoursePreviewLayout`,
+ * app/_shared/course-preview) — a module (`title` set) or a standalone lesson (`title: null`,
+ * rendered as a single flat row with no accordion header). Structurally identical to that
+ * component's own `CoursePreviewSection` prop type, kept separate so this pure transform stays a
+ * `lib` concern testable without any component-rendering harness. */
+export interface CoursePreviewSection {
+  id: string;
+  title: string | null;
+  contentItems: { id: string; type: string; title: string }[];
+}
+
+/** Maps a course's real curriculum into the shape the Standard Course Preview renders — the same
+ * `outlineOrder` (module vs. standalone lesson, in display order) `buildCourseOutline` already
+ * resolves, just projected into `CoursePreviewSection[]` instead of `CourseOutlineEntry[]`. */
+export function buildCoursePreviewSections(curriculum: Curriculum): CoursePreviewSection[] {
+  return buildCourseOutline(curriculum).map((entry) =>
+    entry.kind === "module"
+      ? {
+          id: entry.id,
+          title: entry.module.title,
+          contentItems: (entry.module.contentItems ?? []).map((item) => ({ id: item.id, type: item.type, title: item.title })),
+        }
+      : { id: entry.id, title: null, contentItems: [{ id: entry.item.id, type: entry.item.type, title: entry.item.title }] },
+  );
 }
 
 export interface Attachment {

@@ -12,6 +12,8 @@ import PlayerSidebar from "./player-sidebar";
 import LessonMedia from "./player-content";
 import PlayerTabs from "./player-tabs";
 import LeaveRatingModal from "./leave-rating-modal";
+import ReviewsTabContent from "./reviews-tab-content";
+import { myReviewEndpoint, reviewQueryKeyBase, type ReviewTarget } from "./review-target";
 
 type ProgressStatus = "not_started" | "in_progress" | "completed" | "failed";
 
@@ -61,10 +63,12 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
   const markedInProgressRef = useRef<Set<string>>(new Set());
 
+  const reviewTarget: ReviewTarget = { type: "course", id: courseId };
+
   const myReviewQuery = useQuery({
-    queryKey: ["player-my-review", courseId, subdomain],
+    queryKey: ["player-my-review", ...reviewQueryKeyBase(reviewTarget), subdomain],
     queryFn: async () => {
-      const { data } = await tenantFetch<{ data: CourseReview | null }>(`/courses/${courseId}/reviews/mine?asLearner=true`, { subdomain });
+      const { data } = await tenantFetch<{ data: CourseReview | null }>(myReviewEndpoint(reviewTarget), { subdomain });
       return data;
     },
   });
@@ -129,6 +133,13 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
     return item.type === "external_import" && item.payload.sourceType === "scorm";
   }
 
+  // A quiz's completion/score is driven entirely by `quiz-player.tsx`'s own attempt-submit flow
+  // (which writes into this exact same progress row via the server) — never by the manual toggle
+  // below, which would let a learner mark a quiz "complete" without ever taking it.
+  function isQuizItem(item: ContentItem): boolean {
+    return item.type === "test";
+  }
+
   useEffect(() => {
     if (!activeItem || isScormItem(activeItem)) return;
     if (markedInProgressRef.current.has(activeItem.id)) return;
@@ -139,7 +150,7 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
   }, [activeItem?.id]);
 
   function toggleComplete(item: ContentItem) {
-    if (isScormItem(item)) return;
+    if (isScormItem(item) || isQuizItem(item)) return;
     const current = progressByItemId.get(item.id) ?? "not_started";
     setProgress(item.id, current === "completed" ? "in_progress" : "completed");
   }
@@ -188,7 +199,7 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
       <LeaveRatingModal
         open={ratingModalOpen}
         onClose={() => setRatingModalOpen(false)}
-        courseId={courseId}
+        target={reviewTarget}
         myReview={myReviewQuery.data ?? null}
       />
 
@@ -220,12 +231,12 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
               </div>
 
               <PlayerTabs
-                courseId={courseId}
+                reviews={<ReviewsTabContent target={reviewTarget} />}
                 overview={
                   <div className="flex flex-col gap-4">
                     <div className="flex items-start justify-between gap-4">
                       <h1 className="text-lg font-semibold text-primary">{activeItem.title}</h1>
-                      {!isScormItem(activeItem) && (
+                      {!isScormItem(activeItem) && !isQuizItem(activeItem) && (
                         <Button
                           variant={progressByItemId.get(activeItem.id) === "completed" ? "secondary" : "primary"}
                           size="sm"

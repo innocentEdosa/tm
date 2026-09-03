@@ -4,12 +4,20 @@ import { userHasAnyPermission } from "../permissions/require-permission";
 import { courses } from "../db/schema/courses";
 import { courseModules, contentItems } from "../db/schema/course-content";
 import { fileAttachments } from "../db/schema/file-attachments";
+import { businessObjectives } from "../db/schema/business-objectives";
 import { resolveOrCreateCourseCategory } from "./course-category-resolution";
 import { buildAssignmentVisibilityCondition, toResponseRows } from "./tenant-course-routes";
 import { deleteAllAttachmentsForEntity } from "../attachments/tenant-attachment-routes";
-import { CONTENT_ITEM_TYPES, validateContentItemPayload, type ContentItemType } from "../course-content/content-item-payload-validation";
+import {
+  CONTENT_ITEM_TYPES,
+  validateContentItemPayload,
+  normalizeAssessmentQuestions,
+  type ContentItemType,
+} from "../course-content/content-item-payload-validation";
+import { randomUUID } from "node:crypto";
 import type { ImageCandidate } from "../images/image-provider";
 import { revertToDraftIfPublished } from "./revert-course-to-draft";
+import { buildPositionCase } from "../db/batch-update-positions";
 
 /**
  * The application-service boundary for the tenant-scoped side of Course Management (AI Foundation
@@ -140,6 +148,11 @@ export interface CreateLessonInput {
   title?: string;
   description?: string | null;
   payload?: Record<string, unknown>;
+  /** Quiz & Assessment Module — optional link to a Business Objective; only meaningful for
+   * `type: "test"` (see `content_items.businessObjectiveId`'s own doc comment). `undefined` means
+   * "not set" (left null); `null` explicitly clears/omits it. Rejected (`fail("invalid", ...)`) for
+   * every other type, and validated to exist in the caller's own tenant when provided. */
+  businessObjectiveId?: string | null;
 }
 
 /** Course Generation Phase 1 — no existing precedent set a size limit anywhere in this schema (a
@@ -280,6 +293,9 @@ export interface UpdateLessonInput {
   description?: string | null;
   payload?: Record<string, unknown>;
   status?: PublishStatus;
+  /** Quiz & Assessment Module — see `CreateLessonInput.businessObjectiveId`. `undefined` leaves the
+   * existing association untouched (standard partial-update semantics); `null` explicitly clears it. */
+  businessObjectiveId?: string | null;
 }
 
 export interface CourseModuleSummary {
@@ -506,7 +522,9 @@ export const CourseService = {
     if (!existing) {
       return fail("not_found", "Content item not found");
     }
-    if (!(await isCourseVisibleToCaller(ctx, existing.courseId))) {
+    // Standalone Assessments — every AI course-editing tool this method backs operates on course
+    // lessons only; a courseless item is simply out of scope for them, same as a nonexistent one.
+    if (!existing.courseId || !(await isCourseVisibleToCaller(ctx, existing.courseId))) {
       return fail("not_found", "Content item not found");
     }
     return ok(existing);
@@ -578,14 +596,22 @@ export const CourseService = {
   },
 
   /** Extracted verbatim from `POST /tenant/modules/:moduleId/content-items` (module-scoped) and
-   * `POST /tenant/courses/:courseId/content-items` (standalone, module-less) — one method covering
-   * both, selected by whether `target.moduleId` is given, same type/payload validation, same
-   * append-on-create position, same outlineOrder append for the standalone case only (a
+   * `POST /tenant/courses/:courseId/content-items` (standalone-in-course, module-less) — one method
+   * covering both, selected by whether `target.moduleId` is given, same type/payload validation, same
+   * append-on-create position, same outlineOrder append for the standalone-in-course case only (a
    * module-scoped item is never listed in `outlineOrder`, exactly as those two routes already
-   * differ). */
+   * differ).
+   *
+   * Standalone Assessments — a THIRD target shape, `{}` (neither `courseId` nor `moduleId`), creates a
+   * genuinely courseless `content_items` row via `POST /tenant/assessments`
+   * (`assessments/tenant-assessment-routes.ts`) — restricted to `type: "test"` here (the one
+   * `createLesson` call site that can reach this branch), matching `course-content.ts`'s own "standalone
+   * is a test-only concept" doc comment. `position` is written as `0` (never read for a courseless item —
+   * there's no module/course-level sibling list it could ever be ordered against) and neither
+   * `courses.outlineOrder` nor `revertToDraftIfPublished` apply — there's no course to update. */
   async createLesson(
     ctx: CourseServiceContext,
-    target: { courseId: string; moduleId?: string },
+    target: { courseId?: string; moduleId?: string },
     input: CreateLessonInput,
   ): Promise<CourseServiceResult<typeof contentItems.$inferSelect>> {
     if (!input.type || !input.title?.trim()) {
@@ -594,12 +620,29 @@ export const CourseService = {
     if (!CONTENT_ITEM_TYPES.includes(input.type as ContentItemType)) {
       return fail("invalid", "Invalid type");
     }
-    const payloadValidation = validateContentItemPayload(input.type as ContentItemType, input.payload);
+    if (input.businessObjectiveId != null && input.type !== "test") {
+      return fail("invalid", "businessObjectiveId can only be set on a test (quiz) content item");
+    }
+    const standalone = !target.courseId && !target.moduleId;
+    if (standalone && input.type !== "test") {
+      return fail("invalid", "Only a test (quiz/assessment) content item can be created standalone, without a course");
+    }
+    const normalizedPayload =
+      (input.type === "test" || input.type === "assignment") && input.payload?.questions !== undefined
+        ? { ...input.payload, questions: normalizeAssessmentQuestions(input.payload.questions, randomUUID) }
+        : input.payload;
+    const payloadValidation = validateContentItemPayload(input.type as ContentItemType, normalizedPayload);
     if (payloadValidation.error) {
       return fail("invalid", payloadValidation.error);
     }
+    if (input.businessObjectiveId) {
+      const [objective] = await ctx.db.select({ id: businessObjectives.id }).from(businessObjectives).where(eq(businessObjectives.id, input.businessObjectiveId));
+      if (!objective) {
+        return fail("not_found", "Business objective not found");
+      }
+    }
 
-    let courseId: string;
+    let courseId: string | null = null;
     let moduleId: string | null = null;
     if (target.moduleId) {
       const [module] = await ctx.db.select().from(courseModules).where(eq(courseModules.id, target.moduleId));
@@ -608,7 +651,7 @@ export const CourseService = {
       }
       courseId = module.courseId;
       moduleId = target.moduleId;
-    } else {
+    } else if (target.courseId) {
       const [course] = await ctx.db.select({ id: courses.id }).from(courses).where(eq(courses.id, target.courseId));
       if (!course) {
         return fail("not_found", "Course not found");
@@ -616,9 +659,11 @@ export const CourseService = {
       courseId = target.courseId;
     }
 
-    const existing = moduleId
-      ? await ctx.db.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.moduleId, moduleId))
-      : await ctx.db.select({ id: contentItems.id }).from(contentItems).where(and(eq(contentItems.courseId, courseId), isNull(contentItems.moduleId)));
+    const existing = standalone
+      ? []
+      : moduleId
+        ? await ctx.db.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.moduleId, moduleId))
+        : await ctx.db.select({ id: contentItems.id }).from(contentItems).where(and(eq(contentItems.courseId, courseId!), isNull(contentItems.moduleId)));
 
     const [created] = await ctx.db
       .insert(contentItems)
@@ -629,16 +674,19 @@ export const CourseService = {
         type: input.type,
         title: input.title.trim(),
         description: input.description ?? null,
-        payload: input.payload ?? {},
+        payload: normalizedPayload ?? {},
+        businessObjectiveId: input.businessObjectiveId ?? null,
         position: existing.length,
         createdByUserId: ctx.userId,
       })
       .returning();
 
-    if (!moduleId) {
-      await ctx.db.update(courses).set({ outlineOrder: sql`array_append(${courses.outlineOrder}, ${created.id})` }).where(eq(courses.id, courseId));
+    if (!standalone) {
+      if (!moduleId) {
+        await ctx.db.update(courses).set({ outlineOrder: sql`array_append(${courses.outlineOrder}, ${created.id})` }).where(eq(courses.id, courseId!));
+      }
+      await revertToDraftIfPublished(ctx.db, courseId!);
     }
-    await revertToDraftIfPublished(ctx.db, courseId);
 
     return ok(created);
   },
@@ -745,14 +793,28 @@ export const CourseService = {
     if (input.title !== undefined && !input.title.trim()) {
       return fail("missing_required", "title cannot be blank");
     }
+    let normalizedPayload = input.payload;
     if (input.payload !== undefined) {
-      const payloadValidation = validateContentItemPayload(existing.type as ContentItemType, input.payload);
+      normalizedPayload =
+        (existing.type === "test" || existing.type === "assignment") && input.payload.questions !== undefined
+          ? { ...input.payload, questions: normalizeAssessmentQuestions(input.payload.questions, randomUUID) }
+          : input.payload;
+      const payloadValidation = validateContentItemPayload(existing.type as ContentItemType, normalizedPayload);
       if (payloadValidation.error) {
         return fail("invalid", payloadValidation.error);
       }
     }
     if (input.status !== undefined && !PUBLISH_STATUSES.includes(input.status)) {
       return fail("invalid", "Invalid status");
+    }
+    if (input.businessObjectiveId != null && existing.type !== "test") {
+      return fail("invalid", "businessObjectiveId can only be set on a test (quiz) content item");
+    }
+    if (input.businessObjectiveId) {
+      const [objective] = await ctx.db.select({ id: businessObjectives.id }).from(businessObjectives).where(eq(businessObjectives.id, input.businessObjectiveId));
+      if (!objective) {
+        return fail("not_found", "Business objective not found");
+      }
     }
     // Video Lesson Upload — `{ uploadPending: true }` is a legitimate DRAFT-only placeholder (an
     // upload still in progress, or abandoned partway through), never a valid published state. Checked
@@ -771,14 +833,18 @@ export const CourseService = {
       .set({
         ...(input.title !== undefined ? { title: input.title.trim() } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
-        ...(input.payload !== undefined ? { payload: input.payload } : {}),
+        ...(normalizedPayload !== undefined ? { payload: normalizedPayload } : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.businessObjectiveId !== undefined ? { businessObjectiveId: input.businessObjectiveId } : {}),
         updatedByUserId: ctx.userId,
         updatedAt: new Date(),
       })
       .where(eq(contentItems.id, contentItemId))
       .returning();
-    await revertToDraftIfPublished(ctx.db, existing.courseId);
+    // Standalone Assessments — no parent course to revert for a courseless item.
+    if (existing.courseId) {
+      await revertToDraftIfPublished(ctx.db, existing.courseId);
+    }
 
     return ok(updated);
   },
@@ -804,9 +870,11 @@ export const CourseService = {
       return fail("invalid", "moduleIds must exactly match the course's current module set");
     }
 
-    for (let i = 0; i < moduleIds.length; i++) {
-      await ctx.db.update(courseModules).set({ position: i }).where(eq(courseModules.id, moduleIds[i]));
-    }
+    // One batched UPDATE instead of one per module — see buildPositionCase's own doc comment.
+    await ctx.db
+      .update(courseModules)
+      .set({ position: buildPositionCase(courseModules.id, moduleIds) })
+      .where(inArray(courseModules.id, moduleIds));
     await revertToDraftIfPublished(ctx.db, courseId);
 
     const reordered = await ctx.db.select().from(courseModules).where(eq(courseModules.courseId, courseId)).orderBy(courseModules.position);
@@ -832,9 +900,11 @@ export const CourseService = {
       return fail("invalid", "contentItemIds must exactly match the module's current content-item set");
     }
 
-    for (let i = 0; i < contentItemIds.length; i++) {
-      await ctx.db.update(contentItems).set({ position: i }).where(eq(contentItems.id, contentItemIds[i]));
-    }
+    // One batched UPDATE instead of one per lesson — see buildPositionCase's own doc comment.
+    await ctx.db
+      .update(contentItems)
+      .set({ position: buildPositionCase(contentItems.id, contentItemIds) })
+      .where(inArray(contentItems.id, contentItemIds));
     await revertToDraftIfPublished(ctx.db, module.courseId);
 
     const reordered = await ctx.db.select().from(contentItems).where(eq(contentItems.moduleId, moduleId)).orderBy(contentItems.position);
@@ -946,7 +1016,11 @@ export const CourseService = {
           metadata: buildImageAttachmentMetadata(candidate),
         })
         .returning();
-      await revertToDraftIfPublished(ctx.db, lesson.courseId);
+      // Standalone Assessments — no course to revert for a courseless lesson (never actually reached
+      // in practice: a standalone assessment has no image UI, but guarded here for correctness).
+      if (lesson.courseId) {
+        await revertToDraftIfPublished(ctx.db, lesson.courseId);
+      }
       await ctx.db.execute(sql`RELEASE SAVEPOINT set_lesson_image`);
       return ok(created);
     } catch (err) {

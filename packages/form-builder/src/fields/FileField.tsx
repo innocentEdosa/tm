@@ -15,7 +15,7 @@ export function FileField({ field, onChange, error, readOnly }: FieldRendererPro
     <div>
       <label className="field-label" htmlFor={id}>
         {field.label}
-        {field.isRequired ? " *" : ""}
+        {field.isRequired ? <span className="field-required"> *</span> : null}
       </label>
       {field.description && <p className="field-hint">{field.description}</p>}
       <input

@@ -4,8 +4,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, ArrowDown, MoreHorizontal, MoreVertical, Plus, Target, Trash2, Flag, Calendar } from "lucide-react";
+import Link from "next/link";
+import { ArrowUp, ArrowDown, MoreHorizontal, MoreVertical, Plus, Target, Trash2, Flag, Calendar, ClipboardCheck } from "lucide-react";
 import { Card, Badge, Modal, Drawer, Button, Pagination, Toast, type ToastVariant } from "@tm/ui";
+import { fetchBusinessObjectiveQuizSummary } from "@/lib/quiz-api-client";
 
 const API_BASE = "/tenant-api/tenant";
 const DISPLAY_PAGE_SIZE = 10;
@@ -152,7 +154,7 @@ function StatCard({
       <div>
         <p className="text-sm text-secondary">{label}</p>
         <p className="mt-1 text-[28px] font-bold text-primary">{value}</p>
-        <p className="mt-1 text-[13px] text-slate-500">{sublabel}</p>
+        <p className="mt-1 text-[13px] text-muted">{sublabel}</p>
       </div>
     </Card>
   );
@@ -342,6 +344,52 @@ function ObjectiveActionsMenu({ onDelete }: { onDelete: () => void }) {
   );
 }
 
+/**
+ * Quiz & Assessment Module — the minimum useful integration on the objective side (spec: "don't
+ * automatically build an excessive analytics dashboard"): which quizzes link to this objective, and
+ * each one's assignment/completion/score rollup. Absent entirely when nothing links here yet, rather
+ * than showing an empty panel every objective would otherwise carry.
+ */
+function RelatedAssessments({ businessObjectiveId, subdomain }: { businessObjectiveId: string; subdomain: string }) {
+  const quizzesQuery = useQuery({
+    queryKey: ["business-objective-quiz-summary", businessObjectiveId, subdomain],
+    queryFn: () => fetchBusinessObjectiveQuizSummary(businessObjectiveId, subdomain),
+    retry: false,
+  });
+
+  if (quizzesQuery.isLoading || quizzesQuery.isError || !quizzesQuery.data || quizzesQuery.data.length === 0) return null;
+
+  return (
+    <>
+      <hr className="border-t border-border" />
+      <div>
+        <p className="mb-2 text-[13px] font-normal tracking-wide text-slate-500 uppercase">Related assessments</p>
+        <div className="space-y-2">
+          {quizzesQuery.data.map((quiz) => (
+            <Link
+              key={quiz.id}
+              href={`/studio/contents/${quiz.courseId}`}
+              className="block rounded-lg border border-border p-3 hover:bg-slate-50"
+            >
+              <div className="flex items-center gap-2">
+                <ClipboardCheck className="h-4 w-4 shrink-0 text-cta" />
+                <p className="truncate text-sm font-medium text-primary">{quiz.title}</p>
+              </div>
+              <p className="mt-0.5 truncate text-[13px] text-slate-500">{quiz.courseTitle}</p>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-secondary">
+                <span>{quiz.assignedCount} assigned</span>
+                <span>{quiz.completionRate != null ? `${quiz.completionRate}% completed` : "0% completed"}</span>
+                {quiz.averageScore != null && <span>Avg. {quiz.averageScore}%</span>}
+                {quiz.passRate != null && <span>{quiz.passRate}% pass rate</span>}
+              </div>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function BusinessObjectivesClient({ subdomain, canManage }: { subdomain: string; canManage: boolean }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -473,10 +521,11 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
     <main className="px-8 py-8">
       <div className="flex items-start justify-between">
         <div className="mb-6">
-          {/* Local override, not @tm/ui's shared PageHeader — 28px/700 per this page's own
-              typography spec, kept separate from `.shell-page-header-title` (20px) used elsewhere. */}
-          <h1 className="text-[28px] font-bold tracking-tight text-primary">Business objectives</h1>
-          <p className="mt-1.5 text-sm text-slate-600">
+          {/* Typography audit (2026-08-22): standardized onto `.shell-page-header-title` (20px) —
+              was a 28px local override with no documented reason to differ from every other
+              dashboard-shell page title. */}
+          <h1 className="shell-page-header-title">Business objectives</h1>
+          <p className="mt-1.5 text-sm text-muted">
             Company-level goals, their owners, and progress toward target.
           </p>
         </div>
@@ -714,6 +763,8 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
                 <p className="mt-1 text-sm font-semibold text-primary">{viewTarget.metricName}</p>
               </div>
             )}
+
+            <RelatedAssessments businessObjectiveId={viewTarget.id} subdomain={subdomain} />
 
             <hr className="border-t border-border" />
 

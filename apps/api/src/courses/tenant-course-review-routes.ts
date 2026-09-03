@@ -3,17 +3,39 @@ import { and, eq } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
 import { requirePermission } from "../permissions/require-permission";
 import { courses } from "../db/schema/courses";
+import { contentItems } from "../db/schema/course-content";
 import { courseReviews } from "../db/schema/course-reviews";
 import { users } from "../db/schema/users";
-import { isCourseVisibleToCaller, wantsLearnerView } from "./tenant-course-routes";
+import { isCourseVisibleToCaller, isContentItemVisibleToCaller, wantsLearnerView } from "./tenant-course-routes";
 
 type CourseReviewRow = typeof courseReviews.$inferSelect;
 
+/** Hoisted to module scope so `tenant-course-card-data-routes.ts`'s batch endpoint can reuse the
+ * exact same row shape instead of a second, drifting copy — this never depended on `fastify` itself. */
+export function toReviewResponseRow(r: CourseReviewRow) {
+  return {
+    id: r.id,
+    learnerName: r.learnerName,
+    learnerEmail: r.learnerEmail,
+    rating: r.rating,
+    reviewText: r.reviewText,
+    status: r.status,
+    flagged: r.flagged,
+    response: r.responseText !== null ? { text: r.responseText, authorName: r.responseAuthorName, publishedAt: r.responsePublishedAt } : null,
+    createdAt: r.createdAt,
+  };
+}
+
 /**
- * Course Reviews panel. Read + moderate (flag, respond to a review) are staff-side
- * (`course.manage`); the learner-facing routes (list, "mine", the "Leave a rating" create/update)
- * are open to any authenticated tenant user ("My Learning accessible by everyone"), with per-course
- * visibility enforced via `isCourseVisibleToCaller` instead of a permission key.
+ * Course Reviews panel, plus the same rating/review functionality for a standalone assessment's own
+ * Reviews tab ("include the review functionality as we have a courses" — one shared `course_reviews`
+ * table, generalized rather than duplicated; see that table's own doc comment). Read + moderate (flag,
+ * respond to a review) are staff-side (`course.manage`) for both; the learner-facing routes (list,
+ * "mine", the "Leave a rating" create/update) are open to any authenticated tenant user ("My Learning
+ * accessible by everyone"), with visibility enforced via `isCourseVisibleToCaller`/
+ * `isContentItemVisibleToCaller` instead of a permission key. The moderation routes
+ * (flag/response) at the bottom of this file already work for either kind of review unchanged — they
+ * only ever look a review up by its own `reviewId`, never by course or content item.
  */
 const tenantCourseReviewRoutes: FastifyPluginAsync = async (fastify) => {
   async function resolveCourse(tenantDb: typeof fastify.db, courseId: string) {
@@ -21,27 +43,17 @@ const tenantCourseReviewRoutes: FastifyPluginAsync = async (fastify) => {
     return course ?? null;
   }
 
+  async function resolveContentItem(tenantDb: typeof fastify.db, contentItemId: string) {
+    const [item] = await tenantDb.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.id, contentItemId));
+    return item ?? null;
+  }
+
   async function resolveReview(tenantDb: typeof fastify.db, reviewId: string) {
     const [review] = await tenantDb.select().from(courseReviews).where(eq(courseReviews.id, reviewId));
     return review ?? null;
   }
 
-  function toResponseRow(r: CourseReviewRow) {
-    return {
-      id: r.id,
-      learnerName: r.learnerName,
-      learnerEmail: r.learnerEmail,
-      rating: r.rating,
-      reviewText: r.reviewText,
-      status: r.status,
-      flagged: r.flagged,
-      response:
-        r.responseText !== null
-          ? { text: r.responseText, authorName: r.responseAuthorName, publishedAt: r.responsePublishedAt }
-          : null,
-      createdAt: r.createdAt,
-    };
-  }
+  const toResponseRow = toReviewResponseRow;
 
   // GET /tenant/courses/:courseId/reviews
   fastify.get<{ Params: { courseId: string }; Querystring: { asLearner?: string } }>(
@@ -128,6 +140,99 @@ const tenantCourseReviewRoutes: FastifyPluginAsync = async (fastify) => {
         .values({
           tenantId: request.user!.tenantId,
           courseId,
+          userId: request.user!.id,
+          learnerName: author?.fullName ?? "Learner",
+          learnerEmail: author?.email ?? "",
+          rating,
+          reviewText: trimmedText,
+        })
+        .returning();
+      return reply.code(201).send({ success: true, data: toResponseRow(created) });
+    },
+  );
+
+  // GET /tenant/content-items/:contentItemId/reviews — the standalone Assessment Player's own
+  // Reviews tab, same shape/behavior as the course list above, scoped by `contentItemId` instead.
+  fastify.get<{ Params: { contentItemId: string } }>(
+    "/tenant/content-items/:contentItemId/reviews",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      const { contentItemId } = request.params;
+      const item = await resolveContentItem(request.tenantDb, contentItemId);
+      if (!item) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      if (!(await isContentItemVisibleToCaller(request.tenantDb, request.user!.id, contentItemId))) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      const rows = await request.tenantDb.select().from(courseReviews).where(eq(courseReviews.contentItemId, contentItemId)).orderBy(courseReviews.createdAt);
+      return { success: true, data: rows.map(toResponseRow) };
+    },
+  );
+
+  // GET /tenant/content-items/:contentItemId/reviews/mine — the caller's own review on this
+  // assessment, or null. Same "mine" convention as the course route above.
+  fastify.get<{ Params: { contentItemId: string } }>(
+    "/tenant/content-items/:contentItemId/reviews/mine",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      const { contentItemId } = request.params;
+      const item = await resolveContentItem(request.tenantDb, contentItemId);
+      if (!item) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      if (!(await isContentItemVisibleToCaller(request.tenantDb, request.user!.id, contentItemId))) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      const [review] = await request.tenantDb
+        .select()
+        .from(courseReviews)
+        .where(and(eq(courseReviews.contentItemId, contentItemId), eq(courseReviews.userId, request.user!.id)));
+      return { success: true, data: review ? toResponseRow(review) : null };
+    },
+  );
+
+  // POST /tenant/content-items/:contentItemId/reviews — the assessment's own "Leave a rating" flow,
+  // same upsert-on-(target, userId) behavior as the course route above.
+  fastify.post<{ Params: { contentItemId: string }; Body: { rating?: number; reviewText?: string | null } }>(
+    "/tenant/content-items/:contentItemId/reviews",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      const { contentItemId } = request.params;
+      const { rating, reviewText } = request.body ?? {};
+      if (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return reply.code(400).send({ success: false, message: "rating must be an integer between 1 and 5" });
+      }
+      const item = await resolveContentItem(request.tenantDb, contentItemId);
+      if (!item) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      if (!(await isContentItemVisibleToCaller(request.tenantDb, request.user!.id, contentItemId))) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      const [author] = await request.tenantDb.select({ fullName: users.fullName, email: users.email }).from(users).where(eq(users.id, request.user!.id));
+      const trimmedText = reviewText?.trim() || null;
+
+      const [existing] = await request.tenantDb
+        .select({ id: courseReviews.id })
+        .from(courseReviews)
+        .where(and(eq(courseReviews.contentItemId, contentItemId), eq(courseReviews.userId, request.user!.id)));
+
+      if (existing) {
+        const [updated] = await request.tenantDb
+          .update(courseReviews)
+          .set({ rating, reviewText: trimmedText, status: "updated" })
+          .where(eq(courseReviews.id, existing.id))
+          .returning();
+        return reply.code(200).send({ success: true, data: toResponseRow(updated) });
+      }
+
+      const [created] = await request.tenantDb
+        .insert(courseReviews)
+        .values({
+          tenantId: request.user!.tenantId,
+          contentItemId,
           userId: request.user!.id,
           learnerName: author?.fullName ?? "Learner",
           learnerEmail: author?.email ?? "",

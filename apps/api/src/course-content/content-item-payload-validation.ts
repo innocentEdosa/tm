@@ -17,19 +17,140 @@ export type ContentItemType = "video" | "article" | "live_class" | "test" | "ass
  * documented rather than silently left unmentioned, matching this project's own precedent for the
  * same situation with `archived` status in an earlier phase.
  */
-export type AssessmentQuestionType = "multiple_choice" | "true_false" | "scenario";
+export type AssessmentQuestionType = "multiple_choice" | "true_false" | "scenario" | "fill_in_blank";
+
+/** The literal token marking one blank inside a `fill_in_blank` question's `text` — each occurrence
+ * is one blank, in left-to-right order, matched positionally against `correctAnswers`. */
+export const FILL_IN_BLANK_TOKEN = "___";
 
 export interface AssessmentQuestion {
+  /** Quiz & Assessment Module — a stable identifier a `quiz_attempts` response can reference across
+   * question reordering (`position` in the array is never itself the identity). Optional only for
+   * backward compatibility with the AI-authoring-era rows that predate this field (see
+   * `assignQuestionIds` below, which backfills one at every write so it's never actually missing for
+   * new/edited content); genuinely absent only on an old, never-touched-since row. */
+  id?: string;
   type: AssessmentQuestionType;
+  /** Defaults to `true` when absent (every pre-existing question). An optional (`false`) question left
+   * unanswered is excluded entirely from scoring (not counted against the learner) — see
+   * `quiz-scoring.ts`. */
+  required?: boolean;
+  /** For `fill_in_blank`, contains one `FILL_IN_BLANK_TOKEN` per blank, in order. */
   text: string;
-  /** Required (min 2) for `multiple_choice`/`scenario`; not used for `true_false`. */
+  /** Required (min 2) for `multiple_choice`/`scenario` — the answer choices. For `fill_in_blank`, the
+   * full word bank shown to the learner (every `correctAnswers` entry plus any extra distractors) —
+   * shuffled at play time, never in stored/authored order. Not used for `true_false`. */
   choices?: string[];
-  /** For `multiple_choice`/`scenario`: must exactly match one entry in `choices` (the actual answer
-   * text, not an index — simpler for a human reviewing the proposal to verify at a glance, and
-   * avoids an off-by-one/0-vs-1-indexed ambiguity a generated index could introduce). For
-   * `true_false`: must be exactly `"true"` or `"false"`. */
+  /** "Answer with image" — parallel to `choices` (same index), an optional per-choice image. `null`/
+   * absent entries mean that choice has no image. `multiple_choice`/`scenario` only. */
+  choiceImageAttachmentIds?: (string | null)[];
+  /** "Multiple answer" — lets a `multiple_choice`/`scenario` question accept more than one correct
+   * choice, graded via `correctAnswers` (a set, order-independent) instead of `correctAnswer`. */
+  allowMultipleAnswers?: boolean;
+  /** Shuffles `choices`' (or, for `fill_in_blank`, the word bank's) order for each learner, rather
+   * than always showing the authored order. */
+  randomizeChoices?: boolean;
+  /** Admin-facing time estimate for this question, in minutes — informational only, never enforced
+   * as a hard per-question timer (the quiz-level `QuizSettings.timeLimitMinutes` already covers the
+   * one real deadline). */
+  estimatedMinutes?: number;
+  /** An image shown alongside the question text. */
+  imageAttachmentId?: string;
+  /** A short video shown alongside the question text. */
+  videoAttachmentId?: string;
+  /** A short audio clip attached to the question. */
+  audioAttachmentId?: string;
+  /** For `multiple_choice`/`scenario` without `allowMultipleAnswers`: must exactly match one entry in
+   * `choices` (the actual answer text, not an index — simpler for a human reviewing the proposal to
+   * verify at a glance, and avoids an off-by-one/0-vs-1-indexed ambiguity a generated index could
+   * introduce). For `true_false`: must be exactly `"true"` or `"false"`. Always required (even when
+   * `correctAnswers` is the field actually used for grading) so every existing reader of this
+   * long-standing field keeps working unchanged — for `allowMultipleAnswers`/`fill_in_blank`
+   * questions it's derived from `correctAnswers` purely for display, and ignored by scoring. */
   correctAnswer: string;
+  /** The actual answer key for `allowMultipleAnswers` questions (a subset of `choices`, order-
+   * independent) and for `fill_in_blank` questions (one entry per blank, in `text` order — order
+   * DOES matter here). Unused otherwise. */
+  correctAnswers?: string[];
   explanation?: string;
+  /** Quiz & Assessment Module — point value this question contributes to the quiz's total; defaults
+   * to 1 when absent (every pre-existing question, and any question a caller doesn't bother setting
+   * a value for) so scoring never has to special-case a missing value. */
+  points?: number;
+}
+
+/** Quiz & Assessment Module — `payload.settings` for `type: "test"` items only (never `assignment`,
+ * which stays the unstructured placeholder it always was). Every field optional and independently
+ * meaningful when absent: no passing score means the attempt is always `completed` (never `failed`)
+ * regardless of percentage; no time limit means untimed; no max attempts means unlimited retakes.
+ * Deliberately no `shuffleQuestions` — grading keys off `questionId`, not array position, so shuffling
+ * would be safe to add later, but nothing in this feature's scope asked for it. */
+export interface QuizSettings {
+  passingScorePercent?: number;
+  timeLimitMinutes?: number;
+  maxAttempts?: number;
+  /** Result Screen — custom learner-facing messages shown after submit. Either field left unset falls
+   * back to a built-in default (`quiz-player.tsx`'s own copy) — an admin never has to fill these in
+   * for a quiz to have a sensible result screen. */
+  resultMessages?: { passed?: string; failed?: string };
+}
+
+const RESULT_MESSAGE_MAX_LENGTH = 500;
+
+function validateQuizSettings(settings: unknown): string | null {
+  if (settings === undefined || settings === null) return null;
+  if (typeof settings !== "object" || Array.isArray(settings)) {
+    return "payload.settings must be an object";
+  }
+  const s = settings as Partial<QuizSettings>;
+  if (s.passingScorePercent !== undefined) {
+    if (typeof s.passingScorePercent !== "number" || !Number.isFinite(s.passingScorePercent) || s.passingScorePercent < 0 || s.passingScorePercent > 100) {
+      return "settings.passingScorePercent must be a number between 0 and 100";
+    }
+  }
+  if (s.timeLimitMinutes !== undefined) {
+    if (typeof s.timeLimitMinutes !== "number" || !Number.isInteger(s.timeLimitMinutes) || s.timeLimitMinutes < 1) {
+      return "settings.timeLimitMinutes must be a positive integer";
+    }
+  }
+  if (s.maxAttempts !== undefined) {
+    if (typeof s.maxAttempts !== "number" || !Number.isInteger(s.maxAttempts) || s.maxAttempts < 1) {
+      return "settings.maxAttempts must be a positive integer";
+    }
+  }
+  if (s.resultMessages !== undefined) {
+    if (typeof s.resultMessages !== "object" || s.resultMessages === null || Array.isArray(s.resultMessages)) {
+      return "settings.resultMessages must be an object";
+    }
+    const { passed, failed } = s.resultMessages;
+    if (passed !== undefined && (typeof passed !== "string" || passed.length > RESULT_MESSAGE_MAX_LENGTH)) {
+      return `settings.resultMessages.passed must be a string of at most ${RESULT_MESSAGE_MAX_LENGTH} characters`;
+    }
+    if (failed !== undefined && (typeof failed !== "string" || failed.length > RESULT_MESSAGE_MAX_LENGTH)) {
+      return `settings.resultMessages.failed must be a string of at most ${RESULT_MESSAGE_MAX_LENGTH} characters`;
+    }
+  }
+  return null;
+}
+
+/** Assigns a stable `id` to every question missing one (new questions, or old rows written before
+ * this field existed) — called by `CourseService.createLesson`/`updateLesson` on every write to
+ * `test`/`assignment` payloads so a caller never has to generate ids client-side, and so `id` is
+ * effectively always present by the time anything reads it back. Existing ids are left untouched;
+ * `points` is likewise defaulted to 1 when absent, for the same "never missing by the time scoring
+ * reads it" reason. Pure function, no randomness leakage beyond `randomUUID` itself, so re-running it
+ * on an already-normalized array is a no-op. */
+export function normalizeAssessmentQuestions(questions: unknown, randomUUID: () => string): unknown {
+  if (!Array.isArray(questions)) return questions;
+  return questions.map((q) => {
+    if (!q || typeof q !== "object") return q;
+    const question = q as Partial<AssessmentQuestion>;
+    return {
+      ...question,
+      id: typeof question.id === "string" && question.id.trim() ? question.id : randomUUID(),
+      points: typeof question.points === "number" && Number.isFinite(question.points) && question.points > 0 ? question.points : 1,
+    };
+  });
 }
 
 /** Structural validation only (shape, required fields, `correctAnswer` actually references a real
@@ -37,37 +158,109 @@ export interface AssessmentQuestion {
  * human-readable reason otherwise. Exported so both the AI tool's own Zod `.superRefine()` (rejects
  * a malformed set before a proposal is even created) and `validateContentItemPayload` below
  * (defense-in-depth at confirm time) share one implementation — the same two-entry-point
- * relationship every other generated-content validator in this codebase already has. */
+ * relationship every other generated-content validator in this codebase already has.
+ *
+ * An empty array is valid (no questions yet is a legitimate in-progress draft state — the manual
+ * quiz-builder autosaves `payload.questions: []` from the moment a brand-new quiz gets a title,
+ * before its first question is even added). The AI tool's own Zod schema separately enforces
+ * `.min(1)` before ever calling this, so generated content still can't be created empty.
+ *
+ * A question's own content fields (`text`, `correctAnswer`, individual `choices` entries) are
+ * likewise allowed to be blank — a question the manual quiz-builder just added via "+" is a
+ * legitimate in-progress draft too (blank until the admin fills it in), and every autosave resends
+ * the complete `questions` array on every keystroke. Rejecting a blank-but-otherwise-well-shaped
+ * question here previously meant the *entire* array failed to save the instant a new question was
+ * added, silently discarding it on reload. Only the actual SHAPE (type is one of the four known
+ * values, `choices`/`correctAnswers` are arrays of strings, lengths line up) is still enforced,
+ * and only a *non-blank* `correctAnswer`/`correctAnswers` entry is checked against `choices`. */
 export function validateAssessmentQuestions(questions: unknown): string | null {
-  if (!Array.isArray(questions) || questions.length === 0) {
-    return "payload.questions must be a non-empty array";
+  if (!Array.isArray(questions)) {
+    return "payload.questions must be an array";
   }
+  if (questions.length === 0) return null;
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i] as Partial<AssessmentQuestion> | null;
     const label = `Question ${i + 1}`;
     if (!q || typeof q !== "object") {
       return `${label}: must be an object`;
     }
-    if (q.type !== "multiple_choice" && q.type !== "true_false" && q.type !== "scenario") {
-      return `${label}: type must be "multiple_choice", "true_false", or "scenario"`;
+    if (q.type !== "multiple_choice" && q.type !== "true_false" && q.type !== "scenario" && q.type !== "fill_in_blank") {
+      return `${label}: type must be "multiple_choice", "true_false", "scenario", or "fill_in_blank"`;
     }
-    if (typeof q.text !== "string" || !q.text.trim()) {
-      return `${label}: text is required`;
+    if (typeof q.text !== "string") {
+      return `${label}: text must be a string`;
     }
-    if (typeof q.correctAnswer !== "string" || !q.correctAnswer.trim()) {
-      return `${label}: correctAnswer is required`;
+    if (typeof q.correctAnswer !== "string") {
+      return `${label}: correctAnswer must be a string`;
     }
+    if (q.points !== undefined && (typeof q.points !== "number" || !Number.isFinite(q.points) || q.points <= 0)) {
+      return `${label}: points must be a positive number`;
+    }
+    if (q.estimatedMinutes !== undefined && (typeof q.estimatedMinutes !== "number" || !Number.isFinite(q.estimatedMinutes) || q.estimatedMinutes <= 0)) {
+      return `${label}: estimatedMinutes must be a positive number`;
+    }
+    if (q.randomizeChoices !== undefined && typeof q.randomizeChoices !== "boolean") {
+      return `${label}: randomizeChoices must be a boolean`;
+    }
+    if (q.required !== undefined && typeof q.required !== "boolean") {
+      return `${label}: required must be a boolean`;
+    }
+    for (const field of ["imageAttachmentId", "videoAttachmentId", "audioAttachmentId"] as const) {
+      const value = q[field];
+      if (value !== undefined && (typeof value !== "string" || !value.trim())) {
+        return `${label}: ${field} must be a non-blank string`;
+      }
+    }
+
     if (q.type === "true_false") {
-      if (q.correctAnswer !== "true" && q.correctAnswer !== "false") {
+      if (q.correctAnswer.trim() && q.correctAnswer !== "true" && q.correctAnswer !== "false") {
         return `${label}: a true_false question's correctAnswer must be exactly "true" or "false"`;
       }
-    } else {
-      if (!Array.isArray(q.choices) || q.choices.length < 2 || q.choices.some((c) => typeof c !== "string" || !c.trim())) {
-        return `${label}: choices must be an array of at least 2 non-blank strings`;
+      continue;
+    }
+
+    if (q.type === "fill_in_blank") {
+      const blankCount = q.text.split(FILL_IN_BLANK_TOKEN).length - 1;
+      if (q.correctAnswers !== undefined && (!Array.isArray(q.correctAnswers) || q.correctAnswers.some((a) => typeof a !== "string"))) {
+        return `${label}: correctAnswers must be an array of strings`;
       }
-      if (!q.choices.includes(q.correctAnswer)) {
-        return `${label}: correctAnswer must exactly match one of the given choices`;
+      if (q.choices !== undefined && (!Array.isArray(q.choices) || q.choices.some((c) => typeof c !== "string"))) {
+        return `${label}: choices (the answer word bank) must be an array of strings`;
       }
+      // Once the admin has actually written blanks and filled in a matching answer key, keep the
+      // real shape checks — only a still-blank/in-progress question skips them.
+      if (blankCount > 0 && q.correctAnswers?.length && q.correctAnswers.every((a) => a.trim())) {
+        if (q.correctAnswers.length !== blankCount) {
+          return `${label}: correctAnswers must have exactly one non-blank entry per blank (${blankCount})`;
+        }
+        if (!q.choices || q.choices.length < blankCount || !q.correctAnswers.every((a) => q.choices!.includes(a))) {
+          return `${label}: every correctAnswers entry must appear in choices`;
+        }
+      }
+      continue;
+    }
+
+    // multiple_choice / scenario
+    if (!Array.isArray(q.choices) || q.choices.length < 2 || q.choices.some((c) => typeof c !== "string")) {
+      return `${label}: choices must be an array of at least 2 strings`;
+    }
+    if (q.choiceImageAttachmentIds !== undefined) {
+      if (!Array.isArray(q.choiceImageAttachmentIds) || q.choiceImageAttachmentIds.length !== q.choices.length) {
+        return `${label}: choiceImageAttachmentIds must have exactly one entry per choice`;
+      }
+      if (q.choiceImageAttachmentIds.some((v) => v !== null && typeof v !== "string")) {
+        return `${label}: choiceImageAttachmentIds entries must be a string or null`;
+      }
+    }
+    if (q.allowMultipleAnswers) {
+      if (q.correctAnswers !== undefined && (!Array.isArray(q.correctAnswers) || q.correctAnswers.some((a) => typeof a !== "string"))) {
+        return `${label}: correctAnswers must be an array of strings`;
+      }
+      if (q.correctAnswers?.length && !q.correctAnswers.every((a) => q.choices!.includes(a))) {
+        return `${label}: correctAnswers must be a subset of choices`;
+      }
+    } else if (q.correctAnswer.trim() && !q.choices.includes(q.correctAnswer)) {
+      return `${label}: correctAnswer must exactly match one of the given choices`;
     }
   }
   return null;
@@ -124,15 +317,27 @@ export function validateContentItemPayload(
         return { error: "payload.scheduledAt is required for live_class content" };
       }
       return { error: null };
-    case "test":
     case "assignment":
       // `{}` (no `questions` key at all) stays fully valid, unchanged — the existing manual
       // placeholder-shell editor's own behavior. `questions` is only validated when present.
+      // `settings` (passing score / time limit / attempts) is a `test`-only concept — never
+      // validated or persisted here.
       if (p.questions !== undefined) {
         const error = validateAssessmentQuestions(p.questions);
         if (error) return { error };
       }
       return { error: null };
+    case "test": {
+      // Quiz & Assessment Module — same "questions only validated when present" shape as
+      // `assignment`, plus the quiz-only `settings` object.
+      if (p.questions !== undefined) {
+        const error = validateAssessmentQuestions(p.questions);
+        if (error) return { error };
+      }
+      const settingsError = validateQuizSettings(p.settings);
+      if (settingsError) return { error: settingsError };
+      return { error: null };
+    }
     case "external_import":
       if (typeof p.url !== "string" || !p.url.trim()) {
         return { error: "payload.url is required for external_import content" };

@@ -86,6 +86,16 @@ export interface CourseEditorApi {
    * course-marketplace authoring, same "hide the affordance rather than let it 404" convention as
    * every other `supports*` flag here. */
   supportsAiGeneration: boolean;
+  /** Quiz & Assessment Module — Business Objectives are a tenant-only concept (no
+   * `platform_business_objectives` table); the quiz builder's Business Objective picker is hidden
+   * entirely for platform-course authoring rather than shown against a backend that would 404. */
+  supportsBusinessObjective: boolean;
+  /** Standalone Assessments — whether "Create Content → Quiz/Assignment" routes to the real
+   * standalone-assessment editor or still shows "coming soon". Tenant-only (no platform equivalent —
+   * a platform course-marketplace quiz always belongs to a platform course); read only by
+   * `create-course-menu.tsx`, so this adapter's own quiz-editing methods (`createContentItem`/
+   * `updateContentItem`) never need to exist just because this flag is `true` elsewhere. */
+  supportsStandaloneAssessment: boolean;
 
   /** Creates a minimal draft (title + placeholder metadata), the "Create a course" popover's
    * "Create manually"/SCORM-quick-create flows — the rest of the course is filled in on the editor
@@ -123,11 +133,11 @@ export interface CourseEditorApi {
 
   createContentItem(
     target: ContentItemTarget,
-    body: { type: ContentItemType; title: string; description?: string | null; payload: ContentItemPayload },
+    body: { type: ContentItemType; title: string; description?: string | null; payload: ContentItemPayload; businessObjectiveId?: string | null },
   ): Promise<ContentItem>;
   updateContentItem(
     contentItemId: string,
-    body: { title?: string; description?: string | null; payload?: ContentItemPayload },
+    body: { title?: string; description?: string | null; payload?: ContentItemPayload; businessObjectiveId?: string | null },
   ): Promise<ContentItem>;
   deleteContentItem(contentItemId: string): Promise<void>;
   reorderModuleContentItems(moduleId: string, contentItemIds: string[]): Promise<void>;
@@ -198,6 +208,8 @@ export function tenantCourseEditorApi(subdomain: string): CourseEditorApi {
     supportsMarketplaceUpdate: true,
     supportsFileManager: true,
     supportsAiGeneration: true,
+    supportsBusinessObjective: true,
+    supportsStandaloneAssessment: true,
 
     async createDraftCourse(input) {
       const { data } = await tenantFetch<{ data: { id: string } }>("/courses", {
@@ -410,6 +422,7 @@ function normalizeContentItem(c: RawPlatformContentItem): ContentItem {
     description: c.description,
     payload: c.payload,
     status: "published",
+    businessObjectiveId: null,
     createdBy: null,
     createdAt: c.createdAt,
     updatedBy: null,
@@ -486,6 +499,8 @@ export function platformCourseEditorApi(): CourseEditorApi {
     supportsMarketplaceUpdate: false,
     supportsFileManager: false,
     supportsAiGeneration: false,
+    supportsBusinessObjective: false,
+    supportsStandaloneAssessment: false,
 
     async createDraftCourse(input) {
       const { data } = await platformFetch<{ data: { id: string } }>("/admin/platform-courses", {
@@ -598,6 +613,87 @@ export function platformCourseEditorApi(): CourseEditorApi {
     },
     async deleteAttachment(_contentItemId, attachmentId) {
       await platformFetch(`/admin/platform-file-attachments/${attachmentId}`, { method: "DELETE" });
+    },
+  };
+}
+
+function unsupported(name: string): never {
+  throw new Error(`${name} is not supported for a standalone assessment`);
+}
+
+/**
+ * Standalone Assessments — a THIRD `CourseEditorApi` implementation so `QuizForm`/
+ * `QuizQuestionEditor`/`BusinessObjectiveSelect`/`QuizResultsPanel` (already built for a quiz nested
+ * inside a course) are reusable **completely unchanged** for a courseless one: only
+ * `createContentItem`/`updateContentItem`/`supportsBusinessObjective` are ever actually called by
+ * those components, so this is the only real surface — everything else in the interface a standalone
+ * assessment editor page never renders UI for (modules, attachments, video upload, SCORM, AI
+ * generation, ...) simply throws if somehow reached. `createContentItem`'s `target` argument is
+ * ignored entirely — there's no course/module to target, `POST /tenant/assessments` always creates a
+ * fresh top-level assessment; `updateContentItem` reuses the exact same
+ * `PATCH /tenant/content-items/:id` route a course-nested quiz's edits already go through
+ * (`tenant-course-content-routes.ts`, generalized to accept a courseless item).
+ */
+export function standaloneAssessmentEditorApi(subdomain: string): CourseEditorApi {
+  return {
+    cacheScope: `standalone-assessment:${subdomain}`,
+    supportsCourseImage: false,
+    supportsSubcategory: false,
+    supportsAuthors: false,
+    supportsCategoryList: false,
+    supportsStandaloneContentItems: false,
+    supportsItemStatusToggle: false,
+    supportsResourceLinks: false,
+    supportsScormImport: false,
+    supportsVideoUpload: false,
+    supportsMarketplaceUpdate: false,
+    supportsFileManager: false,
+    supportsAiGeneration: false,
+    supportsBusinessObjective: true,
+    supportsStandaloneAssessment: false,
+
+    createDraftCourse: () => unsupported("createDraftCourse"),
+    fetchCourse: () => unsupported("fetchCourse"),
+    updateCourseDetails: () => unsupported("updateCourseDetails"),
+    updateObjectives: () => unsupported("updateObjectives"),
+    fetchCurriculum: () => unsupported("fetchCurriculum"),
+    createModule: () => unsupported("createModule"),
+    updateModule: () => unsupported("updateModule"),
+    deleteModule: () => unsupported("deleteModule"),
+    reorderOutline: () => unsupported("reorderOutline"),
+
+    async createContentItem(_target, body) {
+      const { data } = await tenantFetch<{ data: ContentItem }>("/assessments", { method: "POST", subdomain, body });
+      return data;
+    },
+    async updateContentItem(contentItemId, body) {
+      const { data } = await tenantFetch<{ data: ContentItem }>(`/content-items/${contentItemId}`, { method: "PATCH", subdomain, body });
+      return data;
+    },
+    deleteContentItem: () => unsupported("deleteContentItem"),
+    reorderModuleContentItems: () => unsupported("reorderModuleContentItems"),
+    moveContentItem: () => unsupported("moveContentItem"),
+
+    // Quiz & Assessment Module — question/choice media (image/video/audio). A standalone assessment
+    // is still just a `content_items` row (`courseId: null`), so the exact same generic attachment
+    // routes `tenantCourseEditorApi` uses above work here unchanged.
+    async fetchAttachments(contentItemId) {
+      const { data } = await tenantFetch<{ data: Attachment[] }>(`/content-items/${contentItemId}/attachments`, { subdomain });
+      return data;
+    },
+    async createAttachmentUploadUrl(contentItemId, meta) {
+      const { data } = await tenantFetch<{ data: { id: string; uploadUrl: string } }>(`/content-items/${contentItemId}/attachments`, {
+        method: "POST",
+        subdomain,
+        body: meta,
+      });
+      return data;
+    },
+    async confirmAttachment(_contentItemId, attachmentId) {
+      await tenantFetch(`/attachments/${attachmentId}/confirm`, { method: "POST", subdomain });
+    },
+    async deleteAttachment(_contentItemId, attachmentId) {
+      await tenantFetch(`/attachments/${attachmentId}`, { method: "DELETE", subdomain });
     },
   };
 }

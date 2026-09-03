@@ -127,7 +127,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
         key: "my-learning",
         icon: "graduationCap",
         label: "My Learning",
-        children: [{ key: "my-courses", icon: "layoutGrid", label: "My Courses", href: "/learning/my-courses" }],
+        children: [
+          { key: "my-courses", icon: "layoutGrid", label: "My Courses", href: "/learning/my-courses" },
+          { key: "my-assessments", icon: "listChecks", label: "My Assessments", href: "/learning/my-assessments" },
+        ],
       },
     ],
   });
@@ -166,13 +169,15 @@ export default async function DashboardLayout({ children }: { children: React.Re
   // "Studio" (sidebar restructure) — replaces the former "Learning" group. "Content Builder" is the
   // existing Courses page (unchanged href/permission, spec 028) and "Resource Library" is the
   // existing Course Marketplace entry (unchanged href/permission, spec 029) — only the labels moved.
-  // "Assessment Builder" and "Learning Paths" are new disabled "Coming soon" stubs, same convention
-  // as every other not-yet-built entry in this file. The old "Learning Program" stub is retired —
-  // "Learning Paths" below now covers that same not-yet-built concept.
+  // "Assessment Builder" (Standalone Assessments) is now real, gated on the same `canAccessCourses`
+  // permission as "Content Builder" (standalone assessments reuse `course.view`/`course.manage`, no
+  // new permission key). "Learning Paths" remains a disabled "Coming soon" stub, same convention as
+  // every other not-yet-built entry in this file.
   if (canAccessCourses || canAccessCourseMarketplace) {
     const studioChildren: NavLinkItem[] = [];
     if (canAccessCourses) {
-      studioChildren.push({ key: "content-builder", icon: "bookOpen", label: "Content Builder", href: "/learning/courses" });
+      studioChildren.push({ key: "content-builder", icon: "bookOpen", label: "Content Builder", href: "/studio/contents" });
+      studioChildren.push({ key: "assessment-builder", icon: "listChecks", label: "Assessment Builder", href: "/studio/assessment" });
     }
     if (canAccessCourseMarketplace) {
       studioChildren.push({ key: "resource-library", icon: "fileText", label: "Resource Library", href: "/learning/marketplace" });
@@ -187,7 +192,6 @@ export default async function DashboardLayout({ children }: { children: React.Re
       });
     }
     studioChildren.push(
-      { key: "assessment-builder", icon: "listChecks", label: "Assessment Builder", href: "/learning/assessment-builder", disabled: true, tag: "Soon" },
       { key: "learning-paths", icon: "route", label: "Learning Paths", href: "/learning/learning-paths", disabled: true, tag: "Soon" },
     );
     navSections.push({
@@ -205,8 +209,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   // "Skill Profile" (sidebar restructure, formerly "Skills Profile") — same unconditional visibility
   // as before (no permission model exists for any of this yet — same reasoning as "Dashboard" itself
-  // never being gated). "Analytics" replaces the old "Reports & Analytics" child now that "Reports &
-  // Insights" has its own top-level entry below; "Learning Goals"/"Learning History" are unchanged.
+  // never being gated). "Analytics" (Personal Learning Analytics) is now live — self-scoped, so no
+  // permission gate needed, same as "My Courses"/"My Assessments" above. "Learning Goals"/"Learning
+  // History" are still unbuilt.
   navSections.push({
     key: "skill-profile",
     entries: [
@@ -216,7 +221,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         label: "Skill Profile",
         children: [
           { key: "learning-goals", icon: "target", label: "Learning Goals", href: "/learning/goals", disabled: true, tag: "Soon" },
-          { key: "analytics", icon: "trendingUp", label: "Analytics", href: "/learning/analytics", disabled: true, tag: "Soon" },
+          { key: "analytics", icon: "trendingUp", label: "Analytics", href: "/learning/analytics" },
           { key: "learning-history", icon: "history", label: "Learning History", href: "/learning/history", disabled: true, tag: "Soon" },
         ],
       },

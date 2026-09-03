@@ -13,6 +13,9 @@
     "lint": {
       "dependsOn": ["^lint"]
     },
+    "test": {
+      "outputs": []
+    },
     "type-check": {
       "dependsOn": ["^build"]
     },

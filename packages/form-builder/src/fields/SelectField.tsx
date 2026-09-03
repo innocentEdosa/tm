@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { FieldRendererProps } from "./field-renderer-props";
 import { fieldInputId } from "./field-renderer-props";
+import { colorStyles, getFieldAccentColor } from "../appearance";
 
 /** `field.validation.allowCustomOptions` — same capability `RadioField`/`MultiSelectField` already
  * have, extended to a plain single-select dropdown: a respondent can type their own value below
@@ -11,6 +12,10 @@ import { fieldInputId } from "./field-renderer-props";
 export function SelectField({ field, value, onChange, error, readOnly }: FieldRendererProps) {
   const id = fieldInputId(field);
   const allowCustomOptions = !!(field.validation as { allowCustomOptions?: boolean } | null)?.allowCustomOptions;
+  // A native `<select>` has little stylable surface (no per-option chip like Radio/MultiSelect),
+  // so the accent only tints its own border — still gives a select field the same "this control is
+  // themed" cue as its choice-based siblings.
+  const styles = colorStyles(getFieldAccentColor(field));
   const [customValue, setCustomValue] = useState("");
 
   // A previously-picked custom value (e.g. loaded from an existing response) still needs to
@@ -30,7 +35,7 @@ export function SelectField({ field, value, onChange, error, readOnly }: FieldRe
     <div>
       <label className="field-label" htmlFor={id}>
         {field.label}
-        {field.isRequired ? " *" : ""}
+        {field.isRequired ? <span className="field-required"> *</span> : null}
       </label>
       {field.description && <p className="field-hint">{field.description}</p>}
       <select
@@ -39,6 +44,7 @@ export function SelectField({ field, value, onChange, error, readOnly }: FieldRe
         disabled={readOnly}
         value={(value as string) ?? ""}
         onChange={(e) => onChange(e.target.value)}
+        style={styles ? { borderColor: styles.solid.color } : undefined}
       >
         {/* `disabled hidden` — a real placeholder, not a selectable "empty" choice: it disappears
             from the open dropdown's own option list once something else is picked, matching how
@@ -56,7 +62,7 @@ export function SelectField({ field, value, onChange, error, readOnly }: FieldRe
         <div className="mt-2 flex items-center gap-1 rounded-lg border border-dashed border-border px-2 py-1">
           <input
             type="text"
-            className="w-full border-none bg-transparent px-1 py-1 text-sm text-primary placeholder:text-slate-400 focus:outline-none"
+            className="w-full border-none bg-transparent px-1 py-1 text-sm text-primary placeholder:text-disabled focus:outline-none"
             placeholder="+ Add custom"
             value={customValue}
             onChange={(e) => setCustomValue(e.target.value)}

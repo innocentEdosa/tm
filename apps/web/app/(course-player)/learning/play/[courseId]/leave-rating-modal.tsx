@@ -6,6 +6,7 @@ import { Modal, StarRating, Button } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { useSubdomain } from "@/lib/subdomain-context";
 import type { CourseReview } from "@/lib/course-api-types";
+import { reviewsEndpoint, reviewQueryKeyBase, type ReviewTarget } from "./review-target";
 
 const RATING_LABEL: Record<number, string> = {
   1: "Not for me",
@@ -17,21 +18,22 @@ const RATING_LABEL: Record<number, string> = {
 
 /**
  * "Leave a rating" — a 2-step flow (pick a star count, then optionally write feedback), matching
- * Udemy's own. Submits through `POST /courses/:courseId/reviews`, which upserts on the caller's own
- * (courseId, userId) — a learner always has at most one review per course, editing it in place on a
- * second visit rather than creating a duplicate. When `myReview` is already set, the modal opens
- * straight to the feedback step, pre-filled, since the rating step's only purpose is picking a first
- * value.
+ * Udemy's own. Shared by the course player and the standalone Assessment Player — `target` picks the
+ * right endpoint via `review-target.ts` (one `course_reviews` table backs both). Submits through
+ * `POST .../reviews`, which upserts on the caller's own (target, userId) — a learner always has at
+ * most one review per course/assessment, editing it in place on a second visit rather than creating a
+ * duplicate. When `myReview` is already set, the modal opens straight to the feedback step,
+ * pre-filled, since the rating step's only purpose is picking a first value.
  */
 export default function LeaveRatingModal({
   open,
   onClose,
-  courseId,
+  target,
   myReview,
 }: {
   open: boolean;
   onClose: () => void;
-  courseId: string;
+  target: ReviewTarget;
   myReview: CourseReview | null;
 }) {
   const subdomain = useSubdomain();
@@ -55,11 +57,11 @@ export default function LeaveRatingModal({
 
   const submit = useMutation({
     mutationFn: async () => {
-      await tenantFetch(`/courses/${courseId}/reviews?asLearner=true`, { method: "POST", subdomain, body: { rating, reviewText: text || null } });
+      await tenantFetch(reviewsEndpoint(target), { method: "POST", subdomain, body: { rating, reviewText: text || null } });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["player-reviews", courseId, subdomain] });
-      queryClient.invalidateQueries({ queryKey: ["player-my-review", courseId, subdomain] });
+      queryClient.invalidateQueries({ queryKey: ["player-reviews", ...reviewQueryKeyBase(target), subdomain] });
+      queryClient.invalidateQueries({ queryKey: ["player-my-review", ...reviewQueryKeyBase(target), subdomain] });
       onClose();
     },
   });
@@ -69,8 +71,10 @@ export default function LeaveRatingModal({
     setStep("feedback");
   }
 
+  const subjectLabel = target.type === "course" ? "this course" : "this assessment";
+
   return (
-    <Modal open={open} onClose={onClose} title={step === "rating" ? "How would you rate this course?" : "Why did you leave this rating?"}>
+    <Modal open={open} onClose={onClose} title={step === "rating" ? `How would you rate ${subjectLabel}?` : "Why did you leave this rating?"}>
       {step === "rating" ? (
         <div className="flex flex-col items-center gap-4 py-4">
           <p className="text-sm font-semibold tracking-wide text-secondary uppercase">Select Rating</p>
@@ -89,7 +93,7 @@ export default function LeaveRatingModal({
 
           <textarea
             className="field-input min-h-[120px]"
-            placeholder="Tell us about your own personal experience taking this course. Was it a good match for you?"
+            placeholder={`Tell us about your own personal experience with ${subjectLabel}. Was it a good match for you?`}
             value={text}
             onChange={(e) => setText(e.target.value)}
           />

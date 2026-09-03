@@ -1,0 +1,10 @@
+ALTER TABLE "course_assignments" ALTER COLUMN "course_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "content_items" ALTER COLUMN "course_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "course_assignments" ADD COLUMN "content_item_id" uuid;--> statement-breakpoint
+ALTER TABLE "course_assignments" ADD CONSTRAINT "course_assignments_content_item_id_content_items_id_fk" FOREIGN KEY ("content_item_id") REFERENCES "public"."content_items"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "course_assignments_tenant_id_content_item_id_idx" ON "course_assignments" USING btree ("tenant_id","content_item_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "course_assignments_content_item_all_unique" ON "course_assignments" USING btree ("content_item_id") WHERE "course_assignments"."assignee_type" = 'all';--> statement-breakpoint
+CREATE UNIQUE INDEX "course_assignments_content_item_user_unique" ON "course_assignments" USING btree ("content_item_id","user_id") WHERE "course_assignments"."user_id" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX "course_assignments_content_item_department_unique" ON "course_assignments" USING btree ("content_item_id","department_id") WHERE "course_assignments"."department_id" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX "course_assignments_content_item_role_unique" ON "course_assignments" USING btree ("content_item_id","role_id") WHERE "course_assignments"."role_id" is not null;--> statement-breakpoint
+ALTER TABLE "course_assignments" ADD CONSTRAINT "course_assignments_scope_shape_check" CHECK (("course_assignments"."course_id" is not null and "course_assignments"."content_item_id" is null) or ("course_assignments"."course_id" is null and "course_assignments"."content_item_id" is not null));

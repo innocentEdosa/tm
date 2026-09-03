@@ -238,7 +238,7 @@ export default function TenantsPage() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-primary">Tenants</h1>
-          <p className="mt-2 text-sm text-slate-600">
+          <p className="mt-2 text-sm text-muted">
             Every company provisioned on TM. Edit, archive, downgrade, or delete a tenant from here.
           </p>
         </div>
@@ -255,7 +255,7 @@ export default function TenantsPage() {
       />
 
       {(isLoading || isUnauthenticated) && (
-        <p className="mt-8 text-sm text-slate-600">Loading…</p>
+        <div className="mt-6 p-8 text-center text-sm text-muted">Loading…</div>
       )}
 
       {isLoadError && (
@@ -273,9 +273,9 @@ export default function TenantsPage() {
       {listQuery.data && (
         <>
           {listQuery.data.tenants.length === 0 ? (
-            <p className="mt-8 text-sm text-slate-600">
+            <div className="mt-6 p-8 text-center text-sm text-muted">
               {debouncedSearch ? "No tenants match your search." : "No tenants yet."}
-            </p>
+            </div>
           ) : (
             <div className="mt-6 overflow-x-auto rounded-lg border border-border">
               <table className="min-w-full divide-y divide-border text-sm">
@@ -304,8 +304,8 @@ export default function TenantsPage() {
                 <tbody className="divide-y divide-border">
                   {listQuery.data.tenants.map((tenant) => (
                     <tr key={tenant.id}>
-                      <td className="px-4 py-3 font-medium text-text">{tenant.name}</td>
-                      <td className="px-4 py-3 text-slate-600">{tenant.subdomain}</td>
+                      <td className="px-4 py-3 font-medium text-primary">{tenant.name}</td>
+                      <td className="px-4 py-3 text-secondary">{tenant.subdomain}</td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant={statusBadgeVariant(tenant.status)}>{tenant.status}</Badge>
@@ -313,11 +313,11 @@ export default function TenantsPage() {
                           {tenant.isPendingDeletion && <Badge variant="warning">Pending Deletion</Badge>}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-slate-600">
+                      <td className="px-4 py-3 text-secondary">
                         <div>{tenant.primaryContactName}</div>
-                        <div className="text-xs text-slate-500">{tenant.primaryContactEmail}</div>
+                        <div className="text-xs text-muted">{tenant.primaryContactEmail}</div>
                       </td>
-                      <td className="px-4 py-3 text-slate-600">
+                      <td className="px-4 py-3 text-secondary">
                         {new Date(tenant.createdAt).toLocaleDateString()}
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -440,7 +440,7 @@ export default function TenantsPage() {
       <Modal open={confirmArchive !== null} onClose={() => setConfirmArchive(null)} title="Archive Tenant">
         {confirmArchive && (
           <div className="space-y-4">
-            <p className="text-sm text-slate-600">
+            <p className="text-sm text-muted">
               Archiving <strong>{confirmArchive.name}</strong> immediately signs out its users and
               blocks access. Its data is preserved and this can be reversed at any time.
             </p>
@@ -472,7 +472,7 @@ export default function TenantsPage() {
                 {deleteError}
               </div>
             )}
-            <p className="text-sm text-slate-600">
+            <p className="text-sm text-muted">
               This immediately signs out <strong>{confirmDelete.name}</strong>&apos;s users and hides
               it from the Tenants list. It stays recoverable for a grace period, after which it and
               all of its data are permanently removed.

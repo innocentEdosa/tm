@@ -97,6 +97,14 @@ export interface FieldSummary {
   isSystem: false;
 }
 
+export interface FormTypeSummary {
+  key: string;
+  name: string;
+  description: string;
+  status: string;
+  allowMultipleResponses: boolean;
+}
+
 /** Same section-resolution logic `tenant-form-builder-routes.ts`'s create/update handlers already
  * used inline — moved here unchanged so both the route and the service's own callers share one
  * implementation. Resolves a tenant field's placement to a real `form_sections.id`: the section
@@ -120,6 +128,24 @@ export async function resolveSectionId(
 }
 
 export const FormService = {
+  /** Every form type registered for this tenant (built-in — Department, Member, Training Needs
+   * Analysis Response, … — and any this tenant added of its own) — the same rows
+   * `GET /tenant/form-definitions` (`custom-fields/tenant-form-routes.ts`) already returns, now
+   * also reachable through the AI tool registry (`ai/tools/forms.ts`'s `list_forms`) as this
+   * domain's own discovery entry point. */
+  async listFormTypes(ctx: FormServiceContext): Promise<FormServiceResult<FormTypeSummary[]>> {
+    const rows = await ctx.db
+      .select({
+        key: formDefinitions.key,
+        name: formDefinitions.name,
+        description: formDefinitions.description,
+        status: formDefinitions.status,
+        allowMultipleResponses: formDefinitions.allowMultipleResponses,
+      })
+      .from(formDefinitions);
+    return ok(rows);
+  },
+
   /** Management-view read (spec FR-010's "the form's own permission gates the screen" precedent —
    * open to any authenticated tenant session, not `forms.manage.tenant`-gated). Mirrors
    * `GET /tenant/form-fields`: returns `[]` for both "form type doesn't exist" and "no fields yet",

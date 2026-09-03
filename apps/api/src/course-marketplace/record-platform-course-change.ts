@@ -55,7 +55,7 @@ export async function recordPlatformCourseChange(
     if (!tenant) continue;
 
     const rootDomain = process.env.ROOT_DOMAIN ?? "tm.com";
-    const manageUrl = `http://${tenant.subdomain}.${rootDomain}/learning/courses/${selection.clonedCourseId}`;
+    const manageUrl = `http://${tenant.subdomain}.${rootDomain}/studio/contents/${selection.clonedCourseId}`;
 
     const recipients = await withTenantConnection(pool, selection.tenantId, (tenantDb) =>
       listUsersWithPermission(tenantDb, "course.manage"),

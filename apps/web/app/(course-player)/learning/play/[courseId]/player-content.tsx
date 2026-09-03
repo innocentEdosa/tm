@@ -4,6 +4,7 @@ import { CalendarClock, ExternalLink } from "lucide-react";
 import type { ContentItem } from "@/lib/course-api-types";
 import ScormEmbed from "./scorm-embed";
 import UploadedVideoEmbed from "./uploaded-video-embed";
+import QuizPlayer from "./quiz-player";
 
 /** Viewport-relative rather than a fixed px guess, so it scales the same way a 16:9 video's own
  * height does as the window resizes (and matches the article case's own `max-h-[70vh]` scale) —
@@ -87,6 +88,8 @@ export default function LessonMedia({ item, onVideoEnded }: { item: ContentItem;
       );
 
     case "test":
+      return <QuizPlayer contentItemId={item.id} />;
+
     case "assignment":
       return (
         <div className={`flex ${MIN_MEDIA_HEIGHT} flex-col items-center justify-center gap-2 bg-white px-6 text-center`}>

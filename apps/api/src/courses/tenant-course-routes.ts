@@ -134,6 +134,102 @@ export async function resolveDeadlinesForCaller(tenantDb: Db, userId: string, co
   return map;
 }
 
+/**
+ * Quiz & Assessment Module (admin results roster) — resolves a course's assignment rows into the
+ * actual set of tenant users reachable through them, mirroring `buildAssignmentVisibilityCondition`'s
+ * own per-path matching (`'all'` / `'user'` / `'department'` / `'role'`, deduplicated) but returning
+ * user ids instead of a boolean condition for one specific caller. Deliberately ignores each row's
+ * `startsAt`/`completionDeadline` — the results roster is an admin view of "who this quiz was assigned
+ * to," not a live "who can currently open it" gate (that's `buildAssignmentVisibilityCondition`'s job,
+ * applied separately when a learner actually opens the quiz). A course with zero assignment rows at
+ * all resolves to "every tenant user," matching the same backward-compatible default every other
+ * assignment-visibility query in this codebase already applies. */
+export async function resolveAssignedUserIds(tenantDb: Db, courseId: string): Promise<string[]> {
+  const rows = await tenantDb.execute(sql`
+    SELECT ca.assignee_type AS "assigneeType", ca.user_id AS "userId", ca.department_id AS "departmentId", ca.role_id AS "roleId"
+    FROM course_assignments ca
+    WHERE ca.course_id = ${courseId}
+  `);
+  const assignmentRows = rows.rows as { assigneeType: string; userId: string | null; departmentId: string | null; roleId: string | null }[];
+
+  if (assignmentRows.length === 0 || assignmentRows.some((r) => r.assigneeType === "all")) {
+    const all = await tenantDb.execute(sql`SELECT id FROM users`);
+    return (all.rows as { id: string }[]).map((r) => r.id);
+  }
+
+  const userIds = assignmentRows.filter((r) => r.assigneeType === "user" && r.userId).map((r) => r.userId!);
+  const departmentIds = assignmentRows.filter((r) => r.assigneeType === "department" && r.departmentId).map((r) => r.departmentId!);
+  const roleIds = assignmentRows.filter((r) => r.assigneeType === "role" && r.roleId).map((r) => r.roleId!);
+
+  const conditions = [
+    userIds.length > 0 ? sql`u.id IN (${sql.join(userIds.map((id) => sql`${id}`), sql`, `)})` : sql`false`,
+    departmentIds.length > 0 ? sql`u.department_id IN (${sql.join(departmentIds.map((id) => sql`${id}`), sql`, `)})` : sql`false`,
+    roleIds.length > 0
+      ? sql`EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id IN (${sql.join(roleIds.map((id) => sql`${id}`), sql`, `)}))`
+      : sql`false`,
+  ];
+  const result = await tenantDb.execute(sql`SELECT u.id FROM users u WHERE ${sql.join(conditions, sql` OR `)}`);
+  return (result.rows as { id: string }[]).map((r) => r.id);
+}
+
+/** Standalone Assessments — the exact same resolution as `resolveAssignedUserIds` immediately above,
+ * scoped by `content_item_id` instead of `course_id` (see `course_assignments.ts`'s own doc comment).
+ * A course-based quiz's audience is still resolved entirely through its course via
+ * `resolveAssignedUserIds`; this is only ever called for a `courseId IS NULL` (standalone) item. */
+export async function resolveAssignedUserIdsForContentItem(tenantDb: Db, contentItemId: string): Promise<string[]> {
+  const rows = await tenantDb.execute(sql`
+    SELECT ca.assignee_type AS "assigneeType", ca.user_id AS "userId", ca.department_id AS "departmentId", ca.role_id AS "roleId"
+    FROM course_assignments ca
+    WHERE ca.content_item_id = ${contentItemId}
+  `);
+  const assignmentRows = rows.rows as { assigneeType: string; userId: string | null; departmentId: string | null; roleId: string | null }[];
+
+  if (assignmentRows.length === 0 || assignmentRows.some((r) => r.assigneeType === "all")) {
+    const all = await tenantDb.execute(sql`SELECT id FROM users`);
+    return (all.rows as { id: string }[]).map((r) => r.id);
+  }
+
+  const userIds = assignmentRows.filter((r) => r.assigneeType === "user" && r.userId).map((r) => r.userId!);
+  const departmentIds = assignmentRows.filter((r) => r.assigneeType === "department" && r.departmentId).map((r) => r.departmentId!);
+  const roleIds = assignmentRows.filter((r) => r.assigneeType === "role" && r.roleId).map((r) => r.roleId!);
+
+  const conditions = [
+    userIds.length > 0 ? sql`u.id IN (${sql.join(userIds.map((id) => sql`${id}`), sql`, `)})` : sql`false`,
+    departmentIds.length > 0 ? sql`u.department_id IN (${sql.join(departmentIds.map((id) => sql`${id}`), sql`, `)})` : sql`false`,
+    roleIds.length > 0
+      ? sql`EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id IN (${sql.join(roleIds.map((id) => sql`${id}`), sql`, `)}))`
+      : sql`false`,
+  ];
+  const result = await tenantDb.execute(sql`SELECT u.id FROM users u WHERE ${sql.join(conditions, sql` OR `)}`);
+  return (result.rows as { id: string }[]).map((r) => r.id);
+}
+
+/** Standalone Assessments — the content-item-scoped counterpart to `isCourseVisibleToCaller`
+ * immediately above, for a `courseId IS NULL` item. Same rules: `course.manage` bypasses entirely;
+ * everyone else needs a matching `course_assignments` row scoped by `content_item_id` (or zero rows
+ * at all — the same backward-compatible "no assignment configured yet" default). */
+export async function isContentItemVisibleToCaller(tenantDb: Db, userId: string, contentItemId: string): Promise<boolean> {
+  const canManage = await userHasAnyPermission(tenantDb, userId, ["course.manage"]);
+  if (canManage) return true;
+  const result = await tenantDb.execute(sql`
+    SELECT 1
+    WHERE NOT EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.content_item_id = ${contentItemId})
+      OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.content_item_id = ${contentItemId} AND ca.assignee_type = 'all' AND (ca.deadline IS NULL OR ca.deadline <= CURRENT_DATE))
+      OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.content_item_id = ${contentItemId} AND ca.assignee_type = 'user' AND ca.user_id = ${userId} AND (ca.deadline IS NULL OR ca.deadline <= CURRENT_DATE))
+      OR EXISTS (
+        SELECT 1 FROM course_assignments ca
+        JOIN users u ON u.id = ${userId}
+        WHERE ca.content_item_id = ${contentItemId} AND ca.assignee_type = 'department' AND ca.department_id = u.department_id AND (ca.deadline IS NULL OR ca.deadline <= CURRENT_DATE)
+      )
+      OR EXISTS (
+        SELECT 1 FROM course_assignments ca
+        JOIN user_roles ur ON ur.role_id = ca.role_id AND ur.user_id = ${userId}
+        WHERE ca.content_item_id = ${contentItemId} AND ca.assignee_type = 'role' AND (ca.deadline IS NULL OR ca.deadline <= CURRENT_DATE)
+      )
+  `);
+  return result.rows.length > 0;
+}
+
 interface CourseWriteBody {
   title?: string;
   description?: string | null;

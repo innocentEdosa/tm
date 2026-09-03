@@ -11,33 +11,52 @@ interface MyProgressRow {
   updatedAt: string | null;
 }
 
-/**
- * Composes one My Courses card's worth of data from four existing, already-shipped endpoints — no
- * new backend routes. Mirrors `aggregateLearnerProgress`'s own "completed / total" convention
- * (course-api-types.ts), just computed for the signed-in learner's single course instead of every
- * learner across a course.
- */
-export async function fetchCourseCardData(course: Course, subdomain: string): Promise<CourseCardData> {
-  const [curriculumRes, progressRes, authorsRes, reviewsRes] = await Promise.all([
-    tenantFetch<{ data: Curriculum }>(`/courses/${course.id}/curriculum`, { subdomain }),
-    tenantFetch<{ data: MyProgressRow[] }>(`/courses/${course.id}/progress`, { subdomain }),
-    tenantFetch<{ data: CourseAuthor[] }>(`/courses/${course.id}/authors`, { subdomain }),
-    tenantFetch<{ data: CourseReview[] }>(`/courses/${course.id}/reviews`, { subdomain }),
-  ]);
+/** One course's worth of raw data, exactly as `POST /tenant/courses/card-data` returns it per
+ * requested id — the same shape the 4 single-course endpoints (`/curriculum`, `/progress`,
+ * `/authors`, `/reviews`) used to return individually, now answered by one batched call for every
+ * visible course at once (`tenant-course-card-data-routes.ts`). */
+export interface CourseCardRawData {
+  curriculum: Curriculum;
+  progress: MyProgressRow[];
+  authors: CourseAuthor[];
+  reviews: CourseReview[];
+}
 
-  const items = flattenCourseOutline(curriculumRes.data);
-  const progressByItemId = new Map(progressRes.data.map((p) => [p.contentItemId, p]));
+/**
+ * Fetches every requested course's card data in a single request — replaces what used to be 4
+ * separate HTTP requests PER course (80 requests for a 20-course learner). Empty input short-circuits
+ * without a network call, since `POST .../card-data` isn't meaningful for zero ids.
+ */
+export async function fetchCourseCardDataBatch(courseIds: string[], subdomain: string): Promise<Record<string, CourseCardRawData>> {
+  if (courseIds.length === 0) return {};
+  const { data } = await tenantFetch<{ data: Record<string, CourseCardRawData> }>("/courses/card-data", {
+    method: "POST",
+    subdomain,
+    body: { courseIds },
+  });
+  return data;
+}
+
+/**
+ * Composes one My Courses card's worth of data from a course plus its already-fetched raw card data
+ * (`fetchCourseCardDataBatch`'s per-course entry) — pure computation, no network I/O of its own.
+ * Mirrors `aggregateLearnerProgress`'s own "completed / total" convention (course-api-types.ts), just
+ * computed for the signed-in learner's single course instead of every learner across a course.
+ */
+export function buildCourseCardData(course: Course, raw: CourseCardRawData): CourseCardData {
+  const items = flattenCourseOutline(raw.curriculum);
+  const progressByItemId = new Map(raw.progress.map((p) => [p.contentItemId, p]));
 
   const totalItems = items.length;
   const completedItems = items.filter((item) => progressByItemId.get(item.id)?.status === "completed").length;
   const percent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
-  const hasAnyProgress = progressRes.data.some((p) => p.status !== "not_started");
+  const hasAnyProgress = raw.progress.some((p) => p.status !== "not_started");
   const status: CourseCardData["status"] =
     totalItems > 0 && completedItems === totalItems ? "completed" : completedItems > 0 || hasAnyProgress ? "in_progress" : "not_started";
 
   const nextIncomplete = items.find((item) => progressByItemId.get(item.id)?.status !== "completed") ?? null;
 
-  const primaryAuthor = authorsRes.data[0] ?? null;
+  const primaryAuthor = raw.authors[0] ?? null;
 
   const liveClasses: UpcomingLearningItem[] = items
     .filter((item): item is ContentItem & { payload: { scheduledAt: string } } => item.type === "live_class" && !!item.payload.scheduledAt)
@@ -52,14 +71,14 @@ export async function fetchCourseCardData(course: Course, subdomain: string): Pr
       scheduledAt: item.payload.scheduledAt,
     }));
 
-  const lastActivityAt = progressRes.data.reduce<string | null>(
+  const lastActivityAt = raw.progress.reduce<string | null>(
     (latest, row) => (row.updatedAt && (!latest || row.updatedAt > latest) ? row.updatedAt : latest),
     null,
   );
 
   // Flagged reviews are moderation-hidden (course-reviews schema's own intent) — excluded from both
   // the average and the count shown to a learner.
-  const visibleReviews = reviewsRes.data.filter((r) => !r.flagged);
+  const visibleReviews = raw.reviews.filter((r) => !r.flagged);
   const rating =
     visibleReviews.length > 0
       ? { average: visibleReviews.reduce((sum, r) => sum + r.rating, 0) / visibleReviews.length, count: visibleReviews.length }

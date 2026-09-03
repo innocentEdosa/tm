@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, jsonb, boolean, timestamp, check } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, jsonb, boolean, timestamp, check, index } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "./tenants";
 import { users } from "./users";
@@ -89,6 +89,9 @@ export const aiToolExecutions = pgTable(
       "ai_tool_executions_status_check",
       sql`${table.status} IN ('pending_confirmation', 'executed', 'rejected', 'failed', 'expired')`,
     ),
+    // Every confirm/reject lookup and every "this conversation's tool executions" read
+    // (AI Activity, execution-state-machine.ts) filters by conversationId — unindexed until now.
+    index("ai_tool_executions_conversation_id_idx").on(table.conversationId),
   ],
 );
 
@@ -111,5 +114,62 @@ export const aiMessages = pgTable(
     toolExecutionId: uuid("tool_execution_id").references(() => aiToolExecutions.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [check("ai_messages_role_check", sql`${table.role} IN ('user', 'assistant', 'tool')`)],
+  (table) => [
+    check("ai_messages_role_check", sql`${table.role} IN ('user', 'assistant', 'tool')`),
+    // Every conversation-detail read (AI Activity, the chat assistant's own history load) fetches
+    // this conversation's messages — unindexed until now.
+    index("ai_messages_conversation_id_idx").on(table.conversationId),
+  ],
+);
+
+/**
+ * "Reload during AI generation looks like it silently failed" fix — a durable, pollable record of a
+ * one-shot background generation (`ai/assessment-generation-routes.ts`), independent of any single
+ * HTTP request's lifecycle. Before this table existed, `POST /tenant/ai/assessment-generation` was
+ * one long-held request: `invokeAi` → `invokeTool`/`confirmToolExecution` all awaited inline, replying
+ * only once the draft was fully created. That made generation itself reliable (the transaction still
+ * committed even if the browser navigated away mid-request) but completely invisible the moment the
+ * admin left the page — nothing to poll, nothing to check, just a draft quietly sitting in
+ * `content_items` that they'd only find by accident. This table is what the route now inserts a
+ * `status: 'pending'` row into *before* replying `202`, so the frontend (`assessment-builder-client.tsx`
+ * on mount, and `ai-assessment-generation.ts`'s polling loop) can always ask "is anything still running,
+ * and how did it turn out" regardless of whether the tab that started it is even open anymore.
+ *
+ * `kind` is deliberately a free-text discriminator rather than a table dedicated to standalone
+ * assessments alone — `course-generation-routes.ts` has the exact same "one long-held request" shape
+ * and could reuse this same table for `"course"` jobs later without a migration; only `"standalone_
+ * assessment"` is actually produced today, so no course-generation code path writes here yet.
+ *
+ * Tenant-scoped like every other AI Foundation table (`ai_conversations`/`ai_messages`/
+ * `ai_tool_executions` above) — same `ENABLE/FORCE ROW LEVEL SECURITY` + `tenant_isolation` policy,
+ * not the platform-log tables' RLS-exempt treatment.
+ */
+export const aiGenerationJobs = pgTable(
+  "ai_generation_jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    kind: text("kind").notNull(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => aiConversations.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"),
+    /** The created resource's id (a `content_items.id` for `kind: "standalone_assessment"`) once
+     * `status` reaches `'succeeded'`. `NULL` until then, and stays `NULL` forever for a `'failed'` job. */
+    resultId: uuid("result_id"),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("ai_generation_jobs_status_check", sql`${table.status} IN ('pending', 'succeeded', 'failed')`),
+    // `GET /tenant/ai/assessment-generation/jobs?status=pending` filters on exactly this pair on
+    // every poll and every page-mount recovery check — unindexed until now.
+    index("ai_generation_jobs_tenant_id_status_idx").on(table.tenantId, table.status),
+  ],
 );

@@ -20,6 +20,12 @@ import { createContext, useContext, useEffect, useState } from "react";
 export interface AiPageContextValue {
   formKey?: string;
   courseId?: string;
+  /** The TNA exercise currently being viewed (exercise detail/assignments/roster page) — its own
+   * immutable id, deliberately not its title (mutable, not guaranteed unique — Page/Resource
+   * Context follow-up). Lets "summarize these responses" resolve to the right exercise without the
+   * user naming it, same purely-a-bias role `formKey`/`courseId` already have (see this file's own
+   * top-level doc comment). */
+  tnaExerciseId?: string;
 }
 
 interface AiPageContextApi {

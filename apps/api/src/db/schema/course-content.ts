@@ -4,6 +4,7 @@ import { tenants } from "./tenants";
 import { courses } from "./courses";
 import { users } from "./users";
 import { platformCourseModules, platformCourseContentItems } from "./platform-courses";
+import { businessObjectives } from "./business-objectives";
 
 /**
  * A tenant-scoped, ordered section within exactly one course (data-model.md `course_modules`).
@@ -61,6 +62,17 @@ export const courseModules = pgTable(
  * required shape of `payload` (research.md §3, validated in `content-item-payload-validation.ts`).
  * `moduleId` is nullable — a standalone (module-less) lesson lives directly at the course's top
  * level, ordered via `courses.outlineOrder` rather than a module's own `position` sequence.
+ *
+ * Standalone Assessments — `courseId` is ALSO nullable (loosened from its original NOT NULL): a
+ * `type: "test"` item with `courseId IS NULL` (and therefore `moduleId IS NULL` too, since a module
+ * always belongs to a course) is a standalone assessment, created directly via `POST
+ * /tenant/assessments` rather than under a course's curriculum. Every other type is still always
+ * created with a real `courseId` — standalone is a `test`-only concept, enforced in the application
+ * layer (`assessments/tenant-assessment-routes.ts`), the same "shape depends on type" precedent this
+ * table already applies to `payload`. Its own `position`/`status`/`payload`/`businessObjectiveId`
+ * columns are unaffected either way, which is what makes reusing this single table for both contexts
+ * possible without a parallel schema: a standalone item just never participates in a course's
+ * `outlineOrder` or module `position` sequence (`position` is written as `0` and otherwise ignored).
  */
 export const contentItems = pgTable(
   "content_items",
@@ -69,9 +81,7 @@ export const contentItems = pgTable(
     tenantId: uuid("tenant_id")
       .notNull()
       .references(() => tenants.id),
-    courseId: uuid("course_id")
-      .notNull()
-      .references((): AnyPgColumn => courses.id, { onDelete: "restrict" }),
+    courseId: uuid("course_id").references((): AnyPgColumn => courses.id, { onDelete: "restrict" }),
     moduleId: uuid("module_id").references((): AnyPgColumn => courseModules.id, { onDelete: "cascade" }),
     type: text("type").notNull(),
     title: text("title").notNull(),
@@ -93,6 +103,18 @@ export const contentItems = pgTable(
       (): AnyPgColumn => platformCourseContentItems.id,
       { onDelete: "set null" },
     ),
+    /** Quiz & Assessment Module — an optional link from a `type: "test"` content item to a single
+     * Business Objective (Strategy nav), for reporting/organization only (`business_objectives.ts`).
+     * Nullable and meaningful only for `test` items (enforced in the application layer, matching this
+     * table's own "payload shape depends on type" precedent — see `content-item-payload-validation.ts`);
+     * every other type simply never sets it. `onDelete: "set null"` mirrors
+     * `sourcePlatformCourseContentItemId` immediately above — deleting an objective un-links its
+     * quizzes rather than blocking the delete or destroying quiz content. One objective can have many
+     * linked quizzes; a quiz has at most one objective (the simplest shape consistent with every other
+     * optional single-owner reference in this schema, e.g. `courses.categoryId`). */
+    businessObjectiveId: uuid("business_objective_id").references((): AnyPgColumn => businessObjectives.id, {
+      onDelete: "set null",
+    }),
     createdByUserId: uuid("created_by_user_id").references((): AnyPgColumn => users.id, {
       onDelete: "set null",
     }),
@@ -106,6 +128,7 @@ export const contentItems = pgTable(
     index("content_items_tenant_id_course_id_idx").on(table.tenantId, table.courseId),
     index("content_items_tenant_id_module_id_idx").on(table.tenantId, table.moduleId),
     index("content_items_source_platform_course_content_item_id_idx").on(table.sourcePlatformCourseContentItemId),
+    index("content_items_business_objective_id_idx").on(table.businessObjectiveId),
     check(
       "content_items_type_check",
       sql`${table.type} in ('video', 'article', 'live_class', 'test', 'assignment', 'external_import')`,

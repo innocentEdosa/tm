@@ -29,6 +29,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache Turborepo
+        uses: actions/cache@v4
+        with:
+          path: .turbo
+          # Keyed on the lockfile so a dependency change starts fresh; falls back to the most
+          # recent cache on a miss so unrelated-file changes still restore most of the cache. This
+          # is the highest-impact speed lever available for this pipeline — previously every run did
+          # a fully cold lint/type-check/build/test regardless of what actually changed.
+          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+
       - name: Lint
         run: pnpm lint
 
@@ -37,3 +49,19 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Start Postgres
+        run: docker compose up -d postgres
+
+      - name: Wait for Postgres
+        run: |
+          until docker compose exec -T postgres pg_isready -U tm; do sleep 1; done
+
+      - name: Run migrations
+        working-directory: apps/api
+        run: pnpm db:migrate
+        env:
+          DATABASE_URL: postgresql://tm:tm_password@localhost:5433/tm_dev
+
+      - name: Test
+        run: pnpm test

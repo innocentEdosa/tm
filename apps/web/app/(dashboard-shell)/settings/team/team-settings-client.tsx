@@ -3,9 +3,20 @@
 import { createContext, useContext, useEffect, useRef, useState, type ComponentType, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, X } from "lucide-react";
 import { Button, Input, Card, Badge, PageHeader, Pagination, Drawer } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps } from "@tm/form-builder";
+import { fetchProcessingBulkImportJobs, pollBulkImportJob, downloadBulkImportErrorReport, type BulkImportResultRow } from "@/lib/team-bulk-import";
+import BulkImportModal from "./bulk-import-modal";
+
+/** "Send N invite emails serially in one request" fix — what a reload (or a fresh browser session
+ * entirely) landing back on this list page can discover about a bulk import that was still running
+ * when the admin left: still going (with live progress), or finished (with a created/failed summary
+ * and a way to see what went wrong). `null` means there's nothing to show — either no import was ever
+ * processing, or the admin dismissed the banner. */
+type BulkImportBannerState =
+  | { kind: "processing"; total: number; processed: number }
+  | { kind: "completed"; created: number; failed: number; results: BulkImportResultRow[] };
 
 const API_BASE = "/tenant-api/tenant-auth";
 const TENANT_API_BASE = "/tenant-api/tenant";
@@ -428,6 +439,9 @@ export default function TeamSettingsClient({
   // Create/Edit form drawer (spec 013) — one shared drawer for both creating a member (spec
   // Assumptions/FR-018) and editing an existing one (spec 013 US2); `editingMemberId === null` means
   // create mode.
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [importBanner, setImportBanner] = useState<BulkImportBannerState | null>(null);
+
   const [formOpen, setFormOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [formFullName, setFormFullName] = useState("");
@@ -582,6 +596,55 @@ export default function TeamSettingsClient({
     queryClient.invalidateQueries({ queryKey: ["team-members", subdomain] });
   }
 
+  // On mount only — picks a still-running bulk import back up (started via `bulk-import-modal.tsx`,
+  // possibly in a tab/session that's now gone, or simply closed by the admin — the job survives that)
+  // so a reload never silently loses track of it. Tenant-scoped, not scoped to `currentUserId`: an
+  // import another admin started still affects the same list everyone managing the team is looking
+  // at. Refetches the member list as `processedRows` advances so newly created members appear without
+  // a manual refresh.
+  useEffect(() => {
+    if (!canAddMember) return;
+    let cancelled = false;
+    (async () => {
+      let jobs;
+      try {
+        jobs = await fetchProcessingBulkImportJobs(subdomain);
+      } catch {
+        // Best-effort — if the pending-jobs check itself fails (e.g. a network hiccup), just skip the
+        // banner; nothing was lost, a finished import still shows up in the member list normally.
+        return;
+      }
+      const job = jobs[0];
+      if (!job || cancelled) return;
+
+      let lastProcessed = job.processedRows;
+      setImportBanner({ kind: "processing", total: job.totalRows, processed: job.processedRows });
+      try {
+        const finalJob = await pollBulkImportJob(job.id, subdomain, (update) => {
+          if (cancelled) return;
+          setImportBanner({ kind: "processing", total: update.totalRows, processed: update.processedRows });
+          if (update.processedRows > lastProcessed) {
+            lastProcessed = update.processedRows;
+            reloadMembers();
+          }
+        });
+        if (cancelled) return;
+        const created = finalJob.results.filter((r) => r.status === "created").length;
+        setImportBanner({ kind: "completed", created, failed: finalJob.results.length - created, results: finalJob.results });
+        reloadMembers();
+      } catch {
+        // Polling itself timed out client-side (see POLL_TIMEOUT_MS) — the job keeps running
+        // server-side regardless; just stop showing progress rather than surfacing a misleading
+        // "failed" state for something that hasn't actually failed.
+        if (!cancelled) setImportBanner(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const toggleArchiveMutation = useMutation({
     mutationFn: async (member: MemberRow) => {
       const res = await fetch(`${TENANT_API_BASE}/team/${member.id}?subdomain=${encodeURIComponent(subdomain)}`, {
@@ -691,10 +754,57 @@ export default function TeamSettingsClient({
     <main className="px-8 py-8">
       <div className="flex items-start justify-between">
         <PageHeader title="Team Members" subtitle={descriptionLine} />
-        {canAddMember && <Button onClick={openCreateForm}>+ Add member</Button>}
+        {canAddMember && (
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => setBulkImportOpen(true)}>
+              Import CSV
+            </Button>
+            <Button onClick={openCreateForm}>+ Add member</Button>
+          </div>
+        )}
       </div>
 
       {listError && <div className="banner-error mt-4">{listError}</div>}
+
+      {importBanner && (
+        <div
+          className={`mt-4 flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+            importBanner.kind === "completed" && importBanner.failed > 0 ? "border-amber-200 bg-amber-50 text-amber-800" : "border-border bg-slate-50 text-secondary"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {importBanner.kind === "processing" ? (
+              <>
+                <span className="btn-spinner shrink-0 text-sky-600" aria-hidden="true" />
+                <span>
+                  Importing {importBanner.total} member{importBanner.total === 1 ? "" : "s"} — {importBanner.processed} of {importBanner.total} done so far…
+                </span>
+              </>
+            ) : (
+              <span>
+                Import complete: {importBanner.created} created{importBanner.failed > 0 ? `, ${importBanner.failed} failed` : ""}.
+                {importBanner.failed > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => downloadBulkImportErrorReport(importBanner.results)}
+                    className="ml-2 cursor-pointer font-medium text-cta underline"
+                  >
+                    Download error report
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setImportBanner(null)}
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-secondary hover:bg-slate-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="mt-6 flex items-center gap-3">
         <Input
@@ -812,6 +922,16 @@ export default function TeamSettingsClient({
           pageSize={meta.pageSize}
           total={meta.total}
           onPageChange={setPage}
+        />
+      )}
+
+      {canAddMember && (
+        <BulkImportModal
+          open={bulkImportOpen}
+          onClose={() => setBulkImportOpen(false)}
+          subdomain={subdomain}
+          tenantCustomFields={tenantCustomFields.map((f) => ({ fieldKey: f.fieldKey, label: f.label, fieldType: f.fieldType, isRequired: f.isRequired }))}
+          onImported={reloadMembers}
         />
       )}
 

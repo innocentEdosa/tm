@@ -9,7 +9,7 @@ import MyCoursesClient from "./my-courses-client";
  * tenant user, not gated on `course.view`/`course.manage` — "My Learning" (the nav group this page
  * lives under) is accessible by everyone; per-course visibility is enforced by the backend's own
  * assignment-visibility check (`isCourseVisibleToCaller`), not a permission key. The admin-facing
- * "Courses" catalog (`learning/courses/page.tsx`) still gates on those permissions.
+ * "Courses" catalog (`studio/contents/page.tsx`) still gates on those permissions.
  */
 export default async function MyCoursesPage() {
   const headerList = await headers();

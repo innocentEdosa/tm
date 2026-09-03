@@ -446,7 +446,6 @@ export default function TnaMyResponseClient({ subdomain, assignmentId }: { subdo
 
         {isEditing && (
           <Card className="mt-6 p-6">
-            <h2 className="mb-4 text-sm font-semibold text-primary">{submittedResponses.length > 0 ? "New response" : "Your response"}</h2>
             <SubdomainContext.Provider value={subdomain}>
               <FormRenderer
                 ref={formRendererRef}

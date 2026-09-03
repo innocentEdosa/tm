@@ -7,6 +7,7 @@ import { StarRating } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { useSubdomain } from "@/lib/subdomain-context";
 import type { CourseReview } from "@/lib/course-api-types";
+import { reviewsEndpoint, reviewQueryKeyBase, type ReviewTarget } from "./review-target";
 
 type RatingFilter = "all" | "5" | "4" | "3" | "2" | "1";
 
@@ -69,21 +70,22 @@ function ReviewRow({ review }: { review: CourseReview }) {
 }
 
 /**
- * The learner-facing Reviews tab — course rating summary + per-star distribution, then a searchable/
- * filterable review list. Adapted from the admin `reviews-tab.tsx`'s data (same `GET
- * /courses/:courseId/reviews`), but read-only and without any moderation chrome (flag/respond) —
- * those stay staff-only. Flagged reviews are excluded entirely, same as the My Courses card's own
- * rating calculation (`fetch-course-card-data.ts`).
+ * The learner-facing Reviews tab — rating summary + per-star distribution, then a searchable/
+ * filterable review list. Shared by the course player and the standalone Assessment Player
+ * (`target.type` picks the right endpoint via `review-target.ts`; one `course_reviews` table backs
+ * both). Adapted from the admin `reviews-tab.tsx`'s data (same underlying rows), but read-only and
+ * without any moderation chrome (flag/respond) — those stay staff-only. Flagged reviews are excluded
+ * entirely, same as the My Courses card's own rating calculation (`fetch-course-card-data.ts`).
  */
-export default function ReviewsTabContent({ courseId }: { courseId: string }) {
+export default function ReviewsTabContent({ target }: { target: ReviewTarget }) {
   const subdomain = useSubdomain();
   const [search, setSearch] = useState("");
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
 
   const { data: reviews, isError } = useQuery({
-    queryKey: ["player-reviews", courseId, subdomain],
+    queryKey: ["player-reviews", ...reviewQueryKeyBase(target), subdomain],
     queryFn: async () => {
-      const { data } = await tenantFetch<{ data: CourseReview[] }>(`/courses/${courseId}/reviews?asLearner=true`, { subdomain });
+      const { data } = await tenantFetch<{ data: CourseReview[] }>(reviewsEndpoint(target), { subdomain });
       return data;
     },
   });
@@ -131,7 +133,7 @@ export default function ReviewsTabContent({ courseId }: { courseId: string }) {
           <div className="flex shrink-0 flex-col items-center gap-1 sm:w-40">
             <p className="text-5xl font-bold text-amber-500">{average.toFixed(1)}</p>
             <StarRating value={average} size="md" />
-            <p className="text-sm font-medium text-amber-600">Course Rating</p>
+            <p className="text-sm font-medium text-amber-600">{target.type === "course" ? "Course Rating" : "Assessment Rating"}</p>
           </div>
           <div className="flex flex-1 flex-col gap-2">
             {distribution.map(({ star, percent }) => (

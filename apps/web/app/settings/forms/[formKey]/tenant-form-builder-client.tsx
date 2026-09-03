@@ -18,8 +18,21 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { ArrowLeft, Eye, EyeOff, Pencil } from "lucide-react";
 import { Card, Drawer, Modal, Button, Input, Toggle } from "@tm/ui";
-import { FormPreview, useEffectiveForm, type FormCta } from "@tm/form-builder";
-import { FormBuilderCanvas, CtaEditor, FIELD_TYPE_LABELS, type FieldType, type CanvasAction, type CanvasBadge, type CanvasField, type CanvasSection, type CanvasStep } from "../../../_shared/form-builder";
+import { FormPreview, useEffectiveForm, supportsIconSlots, type FormCta } from "@tm/form-builder";
+import {
+  FormBuilderCanvas,
+  CtaEditor,
+  FIELD_TYPE_LABELS,
+  IconPicker,
+  ColorPicker,
+  OptionStylePicker,
+  type FieldType,
+  type CanvasAction,
+  type CanvasBadge,
+  type CanvasField,
+  type CanvasSection,
+  type CanvasStep,
+} from "../../../_shared/form-builder";
 import { AiPageContextProvider } from "../../../_shared/ai-assistant/ai-page-context";
 import { AiAssistantLauncher } from "../../../_shared/ai-assistant/ai-assistant-launcher";
 
@@ -38,6 +51,14 @@ interface FieldRow {
   label: string;
   fieldType: FieldType;
   options: string[] | null;
+  validation: {
+    allowCustomOptions?: boolean;
+    optionColors?: Record<string, string>;
+    optionIconColors?: Record<string, string>;
+    optionIcons?: Record<string, string>;
+    icons?: { prefix?: string | null; suffix?: string | null };
+    appearance?: { accentColor?: string };
+  } | null;
   isRequired: boolean;
   displayOrder: number;
   scope: "system" | "global" | "tenant";
@@ -89,6 +110,15 @@ interface FieldFormState {
   options: string[];
   isRequired: boolean;
   sectionKey: string;
+  /** `FormIconName | ""` — mirrors the Platform Forms builder's own field drawer (Form Builder
+   * enhancement: prefix/suffix icons + accent color). */
+  prefixIcon: string;
+  suffixIcon: string;
+  accentColor: string;
+  /** Per-option icon/color — `multiselect`/`radio` only, keyed by the option's own label text.
+   * See the Platform Forms builder's own `FieldFormState` doc for the full rationale. */
+  optionIcons: Record<string, string>;
+  optionColors: Record<string, string>;
 }
 
 const EMPTY_FIELD_FORM: FieldFormState = {
@@ -99,7 +129,60 @@ const EMPTY_FIELD_FORM: FieldFormState = {
   options: [],
   isRequired: false,
   sectionKey: "",
+  prefixIcon: "",
+  suffixIcon: "",
+  accentColor: "",
+  optionIcons: {},
+  optionColors: {},
 };
+
+/** Same set the Platform Forms builder's own drawer uses (`form-builder-client.tsx`) —
+ * `checkbox` plus every "selectable option(s)" type. */
+const COLOR_APPLICABLE_FIELD_TYPES = new Set(["select", "multiselect", "radio", "checkbox"]);
+
+/** `multiselect`/`radio` — see the Platform Forms builder's own `OPTION_ICON_FIELD_TYPES`. */
+const OPTION_ICON_FIELD_TYPES = new Set(["multiselect", "radio"]);
+
+function pruneToOptions(map: Record<string, string>, options: string[]): Record<string, string> | undefined {
+  const pruned = Object.fromEntries(Object.entries(map).filter(([option]) => options.includes(option)));
+  return Object.keys(pruned).length > 0 ? pruned : undefined;
+}
+
+/** Tenant-client analogue of the Platform Forms builder's own `buildFieldValidationPayload` —
+ * kept as a separate small copy rather than a shared import since the two builders' `FieldFormState`
+ * shapes (and the API bodies they post) aren't identical (this one has no `allowCustomOptions`
+ * control at all). Only ever touches the specific key(s) applicable to `form.fieldType`; everything
+ * else already in `validation` passes through untouched. */
+function buildTenantFieldValidationPayload(form: FieldFormState, existingValidation: FieldRow["validation"]): Record<string, unknown> | null {
+  const supportsColor = COLOR_APPLICABLE_FIELD_TYPES.has(form.fieldType);
+  const supportsIcons = supportsIconSlots(form.fieldType);
+  const supportsOptionIcons = OPTION_ICON_FIELD_TYPES.has(form.fieldType);
+  if (!supportsColor && !supportsIcons && !supportsOptionIcons) return existingValidation ?? null;
+
+  const merged: Record<string, unknown> = { ...(existingValidation ?? {}) };
+  if (supportsIcons) {
+    const icons = { prefix: form.prefixIcon || undefined, suffix: form.suffixIcon || undefined };
+    if (icons.prefix || icons.suffix) merged.icons = icons;
+    else delete merged.icons;
+  }
+  if (supportsColor) {
+    if (form.accentColor) merged.appearance = { accentColor: form.accentColor };
+    else delete merged.appearance;
+  }
+  if (supportsOptionIcons) {
+    const optionIcons = pruneToOptions(form.optionIcons, form.options);
+    if (optionIcons) merged.optionIcons = optionIcons;
+    else delete merged.optionIcons;
+    // Same pre-existing renderer-side key split the Platform Forms builder's own
+    // `buildFieldValidationPayload` documents: `RadioField` reads `optionColors`,
+    // `MultiSelectField` reads `optionIconColors`.
+    const colorKey = form.fieldType === "radio" ? "optionColors" : "optionIconColors";
+    const optionColors = pruneToOptions(form.optionColors, form.options);
+    if (optionColors) merged[colorKey] = optionColors;
+    else delete merged[colorKey];
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
 
 class ForbiddenError extends Error {}
 
@@ -239,6 +322,11 @@ export default function TenantFormBuilderClient({ formKey, subdomain }: { formKe
       options: field.options ?? [],
       isRequired: field.isRequired,
       sectionKey: field.sectionKey ?? "",
+      prefixIcon: field.validation?.icons?.prefix ?? "",
+      suffixIcon: field.validation?.icons?.suffix ?? "",
+      accentColor: field.validation?.appearance?.accentColor ?? "",
+      optionIcons: field.validation?.optionIcons ?? {},
+      optionColors: (field.fieldType === "radio" ? field.validation?.optionColors : field.validation?.optionIconColors) ?? {},
     });
     setFormError(null);
     setFormOpen(true);
@@ -248,8 +336,10 @@ export default function TenantFormBuilderClient({ formKey, subdomain }: { formKe
     mutationFn: async () => {
       const trimmedLabel = form.label.trim();
       const fieldKey = form.fieldKey.trim() || slugify(trimmedLabel);
+      const editingField = editingId ? (fields ?? []).find((f) => f.id === editingId) : null;
+      const validation = buildTenantFieldValidationPayload(form, editingField?.validation ?? null);
       const body = editingId
-        ? { label: trimmedLabel, fieldType: form.fieldType, options: form.options.length > 0 ? form.options : null, isRequired: form.isRequired }
+        ? { label: trimmedLabel, fieldType: form.fieldType, options: form.options.length > 0 ? form.options : null, isRequired: form.isRequired, validation }
         : {
             label: trimmedLabel,
             fieldKey,
@@ -257,6 +347,7 @@ export default function TenantFormBuilderClient({ formKey, subdomain }: { formKe
             options: form.options.length > 0 ? form.options : undefined,
             isRequired: form.isRequired,
             sectionKey: form.sectionKey || undefined,
+            validation: validation ?? undefined,
           };
       const url = editingId
         ? `${API_BASE}/forms/${formKey}/fields/${editingId}?subdomain=${encodeURIComponent(subdomain)}`
@@ -839,6 +930,28 @@ export default function TenantFormBuilderClient({ formKey, subdomain }: { formKe
                 {form.options.map((option, index) => (
                   <div key={index} className="flex gap-2">
                     <input className="field-input" value={option} onChange={(e) => updateOption(index, e.target.value)} />
+                    {OPTION_ICON_FIELD_TYPES.has(form.fieldType) && (
+                      <OptionStylePicker
+                        icon={form.optionIcons[option]}
+                        color={form.optionColors[option]}
+                        onIconChange={(icon) =>
+                          setForm((f) => {
+                            const optionIcons = { ...f.optionIcons };
+                            if (icon) optionIcons[option] = icon;
+                            else delete optionIcons[option];
+                            return { ...f, optionIcons };
+                          })
+                        }
+                        onColorChange={(color) =>
+                          setForm((f) => {
+                            const optionColors = { ...f.optionColors };
+                            if (color) optionColors[option] = color;
+                            else delete optionColors[option];
+                            return { ...f, optionColors };
+                          })
+                        }
+                      />
+                    )}
                     <button type="button" className="cursor-pointer text-sm text-red-600" onClick={() => removeOption(index)}>
                       Remove
                     </button>
@@ -849,6 +962,27 @@ export default function TenantFormBuilderClient({ formKey, subdomain }: { formKe
                 </button>
               </div>
             </div>
+          )}
+          {supportsIconSlots(form.fieldType) && (
+            <div className="grid grid-cols-2 gap-4">
+              <IconPicker
+                label="Prefix icon (optional)"
+                value={form.prefixIcon || null}
+                onChange={(name) => setForm((f) => ({ ...f, prefixIcon: name ?? "" }))}
+              />
+              <IconPicker
+                label="Suffix icon (optional)"
+                value={form.suffixIcon || null}
+                onChange={(name) => setForm((f) => ({ ...f, suffixIcon: name ?? "" }))}
+              />
+            </div>
+          )}
+          {COLOR_APPLICABLE_FIELD_TYPES.has(form.fieldType) && (
+            <ColorPicker
+              label="Accent color (optional)"
+              value={form.accentColor || null}
+              onChange={(color) => setForm((f) => ({ ...f, accentColor: color ?? "" }))}
+            />
           )}
           <Toggle label="Required" checked={form.isRequired} onChange={(checked) => setForm((f) => ({ ...f, isRequired: checked }))} />
           <Button type="submit" isLoading={saveFieldMutation.isPending} className="w-full">

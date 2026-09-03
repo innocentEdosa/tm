@@ -20,8 +20,20 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Trash2 } from "lucide-react";
 import { Card, Badge, Drawer, Modal, Button, Input, Toggle } from "@tm/ui";
-import { FormPreview, FORM_ICONS, type EffectiveForm, type FormField as RendererField, type FormIconName } from "@tm/form-builder";
-import { FormBuilderCanvas, CtaEditor, FIELD_TYPE_LABELS, type FieldType, type CanvasAction, type CanvasField, type CanvasSection, type CanvasStep } from "../../../_shared/form-builder";
+import { FormPreview, supportsIconSlots, type EffectiveForm, type FormField as RendererField } from "@tm/form-builder";
+import {
+  FormBuilderCanvas,
+  CtaEditor,
+  FIELD_TYPE_LABELS,
+  IconPicker,
+  ColorPicker,
+  OptionStylePicker,
+  type FieldType,
+  type CanvasAction,
+  type CanvasField,
+  type CanvasSection,
+  type CanvasStep,
+} from "../../../_shared/form-builder";
 
 const API_BASE = "/platform-api";
 
@@ -52,7 +64,14 @@ interface ExpandedField {
   placeholder: string | null;
   fieldType: string;
   options: string[] | null;
-  validation: { allowCustomOptions?: boolean; optionColors?: Record<string, string>; optionIcons?: Record<string, string> } | null;
+  validation: {
+    allowCustomOptions?: boolean;
+    optionColors?: Record<string, string>;
+    optionIconColors?: Record<string, string>;
+    optionIcons?: Record<string, string>;
+    icons?: { prefix?: string | null; suffix?: string | null };
+    appearance?: { accentColor?: string };
+  } | null;
   isRequired: boolean;
   displayOrder: number;
   layout: { colSpan?: number } | null;
@@ -155,6 +174,22 @@ interface FieldFormState {
   isRequired: boolean;
   colSpan: number;
   sectionKey: string;
+  /** `FormIconName | ""` — an icon shown inside the input's own left/right edge, applicable field
+   * types only (`supportsIconSlots`, `@tm/form-builder`). `""` means "no icon", matching this
+   * form's existing empty-string-for-unset convention (`description`/`placeholder`/…). */
+  prefixIcon: string;
+  suffixIcon: string;
+  /** A hex color (`""` = unset, falls back to the app's own brand accent) — choice-based field
+   * types only. */
+  accentColor: string;
+  /** Per-option icon/color — `multiselect`/`radio` only (`OPTION_ICON_FIELD_TYPES`). Keyed by the
+   * option's own label text, same as the `validation.optionIcons`/`optionColors` maps these round-
+   * trip to — renaming an option orphans its entry here exactly as it would in storage, matching
+   * the pre-existing per-option color scheme's own behavior (not something newly introduced by
+   * this UI). `optionColors` here is a named-palette key (`NamedOptionColor`, `@tm/form-builder`),
+   * never a free-form hex — that's `accentColor` above's own job. */
+  optionIcons: Record<string, string>;
+  optionColors: Record<string, string>;
 }
 const EMPTY_FIELD_FORM: FieldFormState = {
   label: "",
@@ -168,9 +203,78 @@ const EMPTY_FIELD_FORM: FieldFormState = {
   isRequired: false,
   colSpan: 12,
   sectionKey: "",
+  prefixIcon: "",
+  suffixIcon: "",
+  accentColor: "",
+  optionIcons: {},
+  optionColors: {},
 };
 
+/** `multiselect`/`radio` — the two field types with a per-option pill/chip a per-option icon and
+ * color can decorate. `select` (a native dropdown with no per-option visual surface) and
+ * `checkbox` (no options at all) are deliberately excluded. */
+const OPTION_ICON_FIELD_TYPES = new Set(["multiselect", "radio"]);
+
 const DEFAULT_SECTION_KEY = "general";
+
+/** The choice-based field types `appearance.accentColor` applies to — every "selectable option(s)"
+ * type (`showOptions`'s own set) plus `checkbox`, whose single checked state is themeable too even
+ * though it has no options of its own. */
+const COLOR_APPLICABLE_FIELD_TYPES = new Set(["select", "multiselect", "radio", "checkbox"]);
+
+/** Merges this drawer's own icon/color/custom-options settings into a field's `validation` blob
+ * on top of whatever else was already there (e.g. `optionColors`/`optionIcons`, set only via a
+ * direct API call today — no picker UI for those yet) — never a wholesale replace, which would
+ * otherwise silently discard that config on the field's very next unrelated edit (label, required,
+ * column width, …). Only ever touches the specific key(s) applicable to `fieldForm.fieldType`;
+ * every other type's `validation` passes through completely untouched, same as before this drawer
+ * had any of these controls. */
+/** Drops any key whose option no longer appears in `options` — an option that got renamed or
+ * removed in this same edit shouldn't leave an orphaned icon/color entry sitting in storage under
+ * its old, now-unreachable label. */
+function pruneToOptions(map: Record<string, string>, options: string[]): Record<string, string> | undefined {
+  const pruned = Object.fromEntries(Object.entries(map).filter(([option]) => options.includes(option)));
+  return Object.keys(pruned).length > 0 ? pruned : undefined;
+}
+
+function buildFieldValidationPayload(fieldForm: FieldFormState, existingValidation: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  const isChoiceType = fieldForm.fieldType === "multiselect" || fieldForm.fieldType === "radio" || fieldForm.fieldType === "select";
+  const supportsColor = COLOR_APPLICABLE_FIELD_TYPES.has(fieldForm.fieldType);
+  const supportsIcons = supportsIconSlots(fieldForm.fieldType);
+  const supportsOptionIcons = OPTION_ICON_FIELD_TYPES.has(fieldForm.fieldType);
+  if (!isChoiceType && !supportsColor && !supportsIcons && !supportsOptionIcons) {
+    return existingValidation ?? null;
+  }
+
+  const merged: Record<string, unknown> = { ...(existingValidation ?? {}) };
+  if (isChoiceType) {
+    if (fieldForm.allowCustomOptions) merged.allowCustomOptions = true;
+    else delete merged.allowCustomOptions;
+  }
+  if (supportsIcons) {
+    const icons = { prefix: fieldForm.prefixIcon || undefined, suffix: fieldForm.suffixIcon || undefined };
+    if (icons.prefix || icons.suffix) merged.icons = icons;
+    else delete merged.icons;
+  }
+  if (supportsColor) {
+    if (fieldForm.accentColor) merged.appearance = { accentColor: fieldForm.accentColor };
+    else delete merged.appearance;
+  }
+  if (supportsOptionIcons) {
+    const optionIcons = pruneToOptions(fieldForm.optionIcons, fieldForm.options);
+    if (optionIcons) merged.optionIcons = optionIcons;
+    else delete merged.optionIcons;
+    // `RadioField` reads its own per-option color from `optionColors`; `MultiSelectField` reads
+    // the same concept from `optionIconColors` (it colors the option's icon rather than a dot) —
+    // both pre-existing, renderer-side key names this UI writes into rather than introducing a
+    // third, unified name that would require a migration of already-stored fields.
+    const colorKey = fieldForm.fieldType === "radio" ? "optionColors" : "optionIconColors";
+    const optionColors = pruneToOptions(fieldForm.optionColors, fieldForm.options);
+    if (optionColors) merged[colorKey] = optionColors;
+    else delete merged[colorKey];
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
 
 function slugify(label: string): string {
   return label
@@ -408,6 +512,11 @@ export function FormBuilderClient({ formId }: { formId: string }) {
       isRequired: field.isRequired,
       colSpan: field.layout?.colSpan ?? 12,
       sectionKey: field.sectionKey,
+      prefixIcon: field.validation?.icons?.prefix ?? "",
+      suffixIcon: field.validation?.icons?.suffix ?? "",
+      accentColor: field.validation?.appearance?.accentColor ?? "",
+      optionIcons: field.validation?.optionIcons ?? {},
+      optionColors: (field.fieldType === "radio" ? field.validation?.optionColors : field.validation?.optionIconColors) ?? {},
     });
     setFieldError(null);
     setFieldDrawerOpen(true);
@@ -478,15 +587,7 @@ export function FormBuilderClient({ formId }: { formId: string }) {
           placeholder: fieldForm.placeholder || null,
           fieldType: fieldForm.fieldType,
           options: fieldForm.options.length > 0 ? fieldForm.options : null,
-          // Overlays only the one setting this drawer actually manages (`allowCustomOptions`) on
-          // top of whatever else was already in `validation` (e.g. `optionColors`/`optionIcons`,
-          // set only via a direct API call today — no picker UI here yet) — never a wholesale
-          // replace, which would otherwise silently discard that config on the field's very next
-          // unrelated edit (label, required, column width, …).
-          validation:
-            fieldForm.fieldType === "multiselect" || fieldForm.fieldType === "radio" || fieldForm.fieldType === "select"
-              ? { ...(editingField?.validation as Record<string, unknown> | null), allowCustomOptions: fieldForm.allowCustomOptions || undefined }
-              : (editingField?.validation ?? null),
+          validation: buildFieldValidationPayload(fieldForm, editingField?.validation as Record<string, unknown> | null),
           isRequired: fieldForm.isRequired,
           displayOrder: nextDisplayOrder,
           layout: { colSpan: fieldForm.colSpan },
@@ -1095,34 +1196,11 @@ export function FormBuilderClient({ formId }: { formId: string }) {
             value={sectionForm.description}
             onChange={(e) => setSectionForm((f) => ({ ...f, description: e.target.value }))}
           />
-          <div>
-            <p className="field-label">Icon (optional)</p>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                className={`flex h-9 w-9 items-center justify-center rounded-lg border text-xs text-slate-400 ${sectionForm.icon === "" ? "border-cta bg-cta/5 text-cta" : "border-border hover:bg-slate-50"}`}
-                onClick={() => setSectionForm((f) => ({ ...f, icon: "" }))}
-                title="No icon"
-              >
-                ×
-              </button>
-              {(Object.keys(FORM_ICONS) as FormIconName[]).map((name) => {
-                const Icon = FORM_ICONS[name];
-                const selected = sectionForm.icon === name;
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    className={`flex h-9 w-9 items-center justify-center rounded-lg border ${selected ? "border-cta bg-cta/5 text-cta" : "border-border text-slate-500 hover:bg-slate-50"}`}
-                    onClick={() => setSectionForm((f) => ({ ...f, icon: name }))}
-                    title={name}
-                  >
-                    <Icon className="h-4 w-4" />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <IconPicker
+            label="Icon (optional)"
+            value={sectionForm.icon || null}
+            onChange={(name) => setSectionForm((f) => ({ ...f, icon: name ?? "" }))}
+          />
           {version && version.steps.length > 0 && (
             <div>
               <label className="field-label" htmlFor="sectionStepKey">
@@ -1248,6 +1326,28 @@ export function FormBuilderClient({ formId }: { formId: string }) {
                       value={option}
                       onChange={(e) => setFieldForm((f) => ({ ...f, options: f.options.map((o, i) => (i === index ? e.target.value : o)) }))}
                     />
+                    {OPTION_ICON_FIELD_TYPES.has(fieldForm.fieldType) && (
+                      <OptionStylePicker
+                        icon={fieldForm.optionIcons[option]}
+                        color={fieldForm.optionColors[option]}
+                        onIconChange={(icon) =>
+                          setFieldForm((f) => {
+                            const optionIcons = { ...f.optionIcons };
+                            if (icon) optionIcons[option] = icon;
+                            else delete optionIcons[option];
+                            return { ...f, optionIcons };
+                          })
+                        }
+                        onColorChange={(color) =>
+                          setFieldForm((f) => {
+                            const optionColors = { ...f.optionColors };
+                            if (color) optionColors[option] = color;
+                            else delete optionColors[option];
+                            return { ...f, optionColors };
+                          })
+                        }
+                      />
+                    )}
                     <button type="button" className="cursor-pointer text-sm text-red-600" onClick={() => setFieldForm((f) => ({ ...f, options: f.options.filter((_, i) => i !== index) }))}>
                       Remove
                     </button>
@@ -1269,6 +1369,27 @@ export function FormBuilderClient({ formId }: { formId: string }) {
               }
               checked={fieldForm.allowCustomOptions}
               onChange={(checked) => setFieldForm((f) => ({ ...f, allowCustomOptions: checked }))}
+            />
+          )}
+          {supportsIconSlots(fieldForm.fieldType) && (
+            <div className="grid grid-cols-2 gap-4">
+              <IconPicker
+                label="Prefix icon (optional)"
+                value={fieldForm.prefixIcon || null}
+                onChange={(name) => setFieldForm((f) => ({ ...f, prefixIcon: name ?? "" }))}
+              />
+              <IconPicker
+                label="Suffix icon (optional)"
+                value={fieldForm.suffixIcon || null}
+                onChange={(name) => setFieldForm((f) => ({ ...f, suffixIcon: name ?? "" }))}
+              />
+            </div>
+          )}
+          {COLOR_APPLICABLE_FIELD_TYPES.has(fieldForm.fieldType) && (
+            <ColorPicker
+              label="Accent color (optional)"
+              value={fieldForm.accentColor || null}
+              onChange={(color) => setFieldForm((f) => ({ ...f, accentColor: color ?? "" }))}
             />
           )}
           <div>

@@ -15,7 +15,7 @@ export function Pagination({ page, pageSize, total, onPageChange, className = ""
   const isLastPage = end >= total;
 
   return (
-    <div className={`flex items-center justify-between text-sm text-slate-500 ${className}`.trim()}>
+    <div className={`flex items-center justify-between text-sm text-muted ${className}`.trim()}>
       <span>
         {start}–{end} of {total}
       </span>

@@ -59,7 +59,7 @@ export function RepeatableFieldList({ items, onChange, itemPlaceholder, addLabel
       {!readOnly && (
         <button
           type="button"
-          className="flex w-fit cursor-pointer items-center gap-1.5 text-sm font-medium text-primary hover:underline"
+          className="flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-cta hover:underline"
           onClick={addItem}
         >
           <Plus className="h-4 w-4" />

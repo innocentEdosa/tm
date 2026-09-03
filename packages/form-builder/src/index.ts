@@ -10,6 +10,17 @@ export type { FieldRendererProps } from "./fields";
 export type { EffectiveForm, FormCta } from "./types/form";
 export type { FormStep } from "./types/step";
 export type { FormSection } from "./types/section";
-export type { FormField, FieldType, FieldScope, FieldValidationConfig, FieldLayout, PersonOrRoleSelection } from "./types/field";
-export { FORM_ICONS, resolveFormIcon, isFormIconName } from "./icons";
+export type {
+  FormField,
+  FieldType,
+  FieldScope,
+  FieldValidationConfig,
+  FieldLayout,
+  FieldIconsConfig,
+  FieldAppearanceConfig,
+  PersonOrRoleSelection,
+} from "./types/field";
+export { FORM_ICONS, resolveFormIcon, isFormIconName, resolveFieldIcon, supportsIconSlots, ICON_SLOT_FIELD_TYPES } from "./icons";
 export type { FormIconName } from "./icons";
+export { NAMED_OPTION_COLORS, isNamedOptionColor, resolveNamedOptionColor, getFieldAccentColor, isHexColor, colorStyles, withAlpha } from "./appearance";
+export type { NamedOptionColor } from "./appearance";

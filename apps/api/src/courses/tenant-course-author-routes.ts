@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray, desc } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
 import { requirePermission } from "../permissions/require-permission";
+import type { Db } from "../db/client";
 import { courses } from "../db/schema/courses";
 import { courseAuthors } from "../db/schema/course-authors";
 import { fileAttachments } from "../db/schema/file-attachments";
@@ -18,6 +19,51 @@ interface CreateAuthorBody {
   roleOrDescription?: string | null;
 }
 
+/** Batch-resolves each author's current profile image to a fresh presigned download URL — same
+ * approach as `tenant-course-routes.ts`'s course-image resolution. Hoisted to module scope so
+ * `tenant-course-card-data-routes.ts`'s batch endpoint can reuse it across every requested course's
+ * authors in one call instead of a second, drifting copy. */
+export async function toAuthorResponseRows(tenantDb: Db, rows: CourseAuthorRow[]) {
+  const authorIds = rows.map((r) => r.id);
+  const userIds = Array.from(new Set(rows.map((r) => r.addedByUserId).filter((id): id is string => !!id)));
+  const userRows =
+    userIds.length > 0 ? await tenantDb.select({ id: users.id, fullName: users.fullName }).from(users).where(inArray(users.id, userIds)) : [];
+  const userById = new Map(userRows.map((u) => [u.id, u]));
+
+  const imageAttachments =
+    authorIds.length > 0
+      ? await tenantDb
+          .select({ entityId: fileAttachments.entityId, storageKey: fileAttachments.storageKey })
+          .from(fileAttachments)
+          .where(and(eq(fileAttachments.entityType, "course_author"), inArray(fileAttachments.entityId, authorIds), eq(fileAttachments.status, "ready")))
+          .orderBy(desc(fileAttachments.createdAt))
+      : [];
+  const imageKeyByAuthorId = new Map<string, string>();
+  for (const a of imageAttachments) {
+    if (!imageKeyByAuthorId.has(a.entityId) && a.storageKey) {
+      imageKeyByAuthorId.set(a.entityId, a.storageKey);
+    }
+  }
+  const imageUrlByAuthorId = new Map<string, string>();
+  if (imageKeyByAuthorId.size > 0 && storage.isStorageConfigured()) {
+    await Promise.all(
+      Array.from(imageKeyByAuthorId.entries()).map(async ([authorId, key]) => {
+        imageUrlByAuthorId.set(authorId, await storage.createPresignedDownloadUrl(key));
+      }),
+    );
+  }
+
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    email: r.email,
+    roleOrDescription: r.roleOrDescription,
+    profileImageUrl: imageUrlByAuthorId.get(r.id) ?? null,
+    addedBy: r.addedByUserId ? (userById.get(r.addedByUserId) ?? null) : null,
+    createdAt: r.createdAt,
+  }));
+}
+
 /** Course Authors panel — new schema/routes added alongside the course-authoring wiring pass, no
  * matching spec doc yet. All routes operate through `request.tenantDb` (RLS-scoped) — no route ever
  * takes or trusts a client-supplied tenant id. Reuses `course.view`/`course.manage` — no new
@@ -28,50 +74,7 @@ const tenantCourseAuthorRoutes: FastifyPluginAsync = async (fastify) => {
     return course ?? null;
   }
 
-  /** Batch-resolves each author's current profile image to a fresh presigned download URL — same
-   * approach as `tenant-course-routes.ts`'s course-image resolution. */
-  async function toResponseRows(tenantDb: typeof fastify.db, rows: CourseAuthorRow[]) {
-    const authorIds = rows.map((r) => r.id);
-    const userIds = Array.from(new Set(rows.map((r) => r.addedByUserId).filter((id): id is string => !!id)));
-    const userRows =
-      userIds.length > 0
-        ? await tenantDb.select({ id: users.id, fullName: users.fullName }).from(users).where(inArray(users.id, userIds))
-        : [];
-    const userById = new Map(userRows.map((u) => [u.id, u]));
-
-    const imageAttachments =
-      authorIds.length > 0
-        ? await tenantDb
-            .select({ entityId: fileAttachments.entityId, storageKey: fileAttachments.storageKey })
-            .from(fileAttachments)
-            .where(and(eq(fileAttachments.entityType, "course_author"), inArray(fileAttachments.entityId, authorIds), eq(fileAttachments.status, "ready")))
-            .orderBy(desc(fileAttachments.createdAt))
-        : [];
-    const imageKeyByAuthorId = new Map<string, string>();
-    for (const a of imageAttachments) {
-      if (!imageKeyByAuthorId.has(a.entityId) && a.storageKey) {
-        imageKeyByAuthorId.set(a.entityId, a.storageKey);
-      }
-    }
-    const imageUrlByAuthorId = new Map<string, string>();
-    if (imageKeyByAuthorId.size > 0 && storage.isStorageConfigured()) {
-      await Promise.all(
-        Array.from(imageKeyByAuthorId.entries()).map(async ([authorId, key]) => {
-          imageUrlByAuthorId.set(authorId, await storage.createPresignedDownloadUrl(key));
-        }),
-      );
-    }
-
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      email: r.email,
-      roleOrDescription: r.roleOrDescription,
-      profileImageUrl: imageUrlByAuthorId.get(r.id) ?? null,
-      addedBy: r.addedByUserId ? (userById.get(r.addedByUserId) ?? null) : null,
-      createdAt: r.createdAt,
-    }));
-  }
+  const toResponseRows = toAuthorResponseRows;
 
   // GET /tenant/courses/:courseId/authors
   fastify.get<{ Params: { courseId: string } }>(

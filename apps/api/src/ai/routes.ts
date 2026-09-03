@@ -110,22 +110,31 @@ async function handleToolInputInvalid(
 }
 
 /**
- * `context.formKey`/`context.courseId` (Contextual AI — Forms, then Courses in AI Foundation Phase
- * 3) are folded into the SYSTEM_PROMPT for THIS TURN ONLY — never persisted to `ai_messages`, never
- * passed to a tool as an argument directly, and never used for authorization. They exist purely so
- * "add a field to this form"/"add a module to this course" can resolve "this form"/"this course"
- * without the user having to name it. A tool call still only ever executes against the entity the
- * model explicitly names in its own tool-call arguments — this note can bias that choice, not force
- * it, and every tool call is independently permission/RLS-checked exactly as it would be with no
- * context at all (Critical constraint: context is not authorization).
+ * `context.formKey`/`context.courseId`/`context.tnaExerciseId` (Contextual AI — Forms, then
+ * Courses in AI Foundation Phase 3; TNA Exercise added in the Page/Resource Context follow-up) are
+ * folded into the SYSTEM_PROMPT for THIS TURN ONLY — never persisted to `ai_messages`, never passed
+ * to a tool as an argument directly, and never used for authorization. They exist purely so "add a
+ * field to this form"/"add a module to this course"/"summarize these responses" can resolve "this
+ * form"/"this course"/"this exercise" without the user having to name it. A tool call still only
+ * ever executes against the entity the model explicitly names in its own tool-call arguments — this
+ * note can bias that choice, not force it, and every tool call is independently permission/RLS-
+ * checked exactly as it would be with no context at all (Critical constraint: context is not
+ * authorization). This is also exactly why an explicit "show me the Customer Service TNA instead"
+ * request still works correctly with no special-case code here: the model reads that request over
+ * this same hint and reasonably chooses the exercise the user just named over the ambient one.
  */
-function buildSystemPrompt(context: { formKey?: string; courseId?: string } | undefined): string {
+function buildSystemPrompt(context: { formKey?: string; courseId?: string; tnaExerciseId?: string } | undefined): string {
   const hints: string[] = [];
   if (context?.formKey) {
     hints.push(`The user is currently viewing the "${context.formKey}" form in Settings → Forms. If they refer to "this form" without naming one, assume they mean formKey "${context.formKey}".`);
   }
   if (context?.courseId) {
     hints.push(`The user is currently viewing the course with id "${context.courseId}" in the course editor. If they refer to "this course" without naming one, assume they mean courseId "${context.courseId}" — call get_course to find out its title and other details before acting on it.`);
+  }
+  if (context?.tnaExerciseId) {
+    hints.push(
+      `The user is currently viewing the Training Needs Analysis exercise with id "${context.tnaExerciseId}". If they refer to "this exercise"/"these responses"/"this TNA" without naming a different one, pass exerciseId "${context.tnaExerciseId}" to list_form_submissions (formKey "tna_response") rather than its filter argument. If they explicitly name a different exercise instead, use that one (via list_form_submissions's filter, by title) — this id is only the default when they don't say otherwise.`,
+    );
   }
   if (hints.length === 0) return SYSTEM_PROMPT;
   return `${SYSTEM_PROMPT}\n\n${hints.join("\n\n")}`;
@@ -206,7 +215,7 @@ const aiRoutes: FastifyPluginAsync = async (fastify) => {
     return { success: true, data: rows };
   });
 
-  fastify.post<{ Params: { id: string }; Body: { content?: string; context?: { formKey?: string; courseId?: string } } }>(
+  fastify.post<{ Params: { id: string }; Body: { content?: string; context?: { formKey?: string; courseId?: string; tnaExerciseId?: string } } }>(
     "/ai/conversations/:id/messages",
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {

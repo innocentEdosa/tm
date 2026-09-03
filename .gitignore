@@ -58,3 +58,4 @@ next-env.d.ts
 # Python bytecode cache (e.g. from the ui-ux-pro-max skill's scripts)
 __pycache__/
 *.pyc
+.env*

@@ -13,7 +13,7 @@ export function Toggle({ checked, onChange, label, description, disabled }: Togg
     <label className="flex items-center justify-between gap-4 py-3">
       <span>
         <span className="block text-sm font-medium text-primary">{label}</span>
-        {description && <span className="block text-sm text-slate-500">{description}</span>}
+        {description && <span className="block text-sm text-muted">{description}</span>}
       </span>
       <button
         type="button"

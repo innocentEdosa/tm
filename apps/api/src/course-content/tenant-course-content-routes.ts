@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
 import { requirePermission } from "../permissions/require-permission";
+import type { Db } from "../db/client";
 import { courses } from "../db/schema/courses";
 import { courseModules, contentItems } from "../db/schema/course-content";
 import { users } from "../db/schema/users";
@@ -12,6 +13,51 @@ import { revertToDraftIfPublished } from "../courses/revert-course-to-draft";
 
 type ModuleRow = typeof courseModules.$inferSelect;
 type ContentItemRow = typeof contentItems.$inferSelect;
+
+/** Hoisted to module scope (rather than a closure inside the plugin below) so
+ * `tenant-course-card-data-routes.ts`'s batch endpoint can reuse the exact same row-shaping instead
+ * of a second, drifting copy — these never actually depended on `fastify` itself, only the `tenantDb`
+ * parameter already passed in every call site. */
+export async function buildUserById(tenantDb: Db, userIds: string[]) {
+  const ids = Array.from(new Set(userIds));
+  const rows = ids.length > 0 ? await tenantDb.select({ id: users.id, fullName: users.fullName }).from(users).where(inArray(users.id, ids)) : [];
+  return new Map(rows.map((u) => [u.id, u]));
+}
+
+export function toModuleRow(m: ModuleRow, userById: Map<string, { id: string; fullName: string }>, contentItemRows?: ReturnType<typeof toContentItemRow>[]) {
+  return {
+    id: m.id,
+    title: m.title,
+    description: m.description,
+    status: m.status,
+    ...(contentItemRows !== undefined ? { contentItems: contentItemRows } : {}),
+    createdBy: m.createdByUserId ? (userById.get(m.createdByUserId) ?? null) : null,
+    createdAt: m.createdAt,
+    updatedBy: m.updatedByUserId ? (userById.get(m.updatedByUserId) ?? null) : null,
+    updatedAt: m.updatedAt,
+  };
+}
+
+export function toContentItemRow(c: ContentItemRow, userById: Map<string, { id: string; fullName: string }>) {
+  return {
+    id: c.id,
+    type: c.type,
+    title: c.title,
+    description: c.description,
+    payload: c.payload,
+    status: c.status,
+    businessObjectiveId: c.businessObjectiveId,
+    createdBy: c.createdByUserId ? (userById.get(c.createdByUserId) ?? null) : null,
+    createdAt: c.createdAt,
+    updatedBy: c.updatedByUserId ? (userById.get(c.updatedByUserId) ?? null) : null,
+    updatedAt: c.updatedAt,
+  };
+}
+
+export async function resolveCourseOutline(tenantDb: Db, courseId: string) {
+  const [course] = await tenantDb.select({ id: courses.id, outlineOrder: courses.outlineOrder }).from(courses).where(eq(courses.id, courseId));
+  return course ?? null;
+}
 
 interface ModuleWriteBody {
   title?: string;
@@ -25,6 +71,8 @@ interface ContentItemCreateBody {
   title?: string;
   description?: string | null;
   payload?: Record<string, unknown>;
+  /** Quiz & Assessment Module — only accepted for `type: "test"`, see `CreateLessonInput`'s doc comment. */
+  businessObjectiveId?: string | null;
 }
 
 interface ContentItemUpdateBody {
@@ -37,18 +85,15 @@ interface ContentItemUpdateBody {
   moduleId?: string | null;
   /** Independent of the parent course's own status. */
   status?: Status;
+  /** Quiz & Assessment Module — `undefined` leaves it unchanged, `null` clears it. See
+   * `UpdateLessonInput`'s doc comment. */
+  businessObjectiveId?: string | null;
 }
 
 /** contracts/course-content-api.md, extended for standalone (module-less) lessons. All routes operate
  * through `request.tenantDb` (RLS-scoped) — no route ever takes or trusts a client-supplied tenant id.
  * Reuses spec 023's `course.view`/`course.manage` — no new permission keys (research.md §8). */
 const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
-  async function buildUserById(tenantDb: typeof fastify.db, userIds: string[]) {
-    const ids = Array.from(new Set(userIds));
-    const rows = ids.length > 0 ? await tenantDb.select({ id: users.id, fullName: users.fullName }).from(users).where(inArray(users.id, ids)) : [];
-    return new Map(rows.map((u) => [u.id, u]));
-  }
-
   /** A course's top-level outline (`courses.outlineOrder`) always contains module ids and standalone
    * content-item ids only — never a module-scoped item's id. Appending/removing here is a single
    * atomic `array_append`/`array_remove` rather than a read-modify-write, so it can't race with a
@@ -61,39 +106,7 @@ const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
     await tenantDb.update(courses).set({ outlineOrder: sql`array_remove(${courses.outlineOrder}, ${id})` }).where(eq(courses.id, courseId));
   }
 
-  function toModuleRow(m: ModuleRow, userById: Map<string, { id: string; fullName: string }>, contentItemRows?: ReturnType<typeof toContentItemRow>[]) {
-    return {
-      id: m.id,
-      title: m.title,
-      description: m.description,
-      status: m.status,
-      ...(contentItemRows !== undefined ? { contentItems: contentItemRows } : {}),
-      createdBy: m.createdByUserId ? (userById.get(m.createdByUserId) ?? null) : null,
-      createdAt: m.createdAt,
-      updatedBy: m.updatedByUserId ? (userById.get(m.updatedByUserId) ?? null) : null,
-      updatedAt: m.updatedAt,
-    };
-  }
-
-  function toContentItemRow(c: ContentItemRow, userById: Map<string, { id: string; fullName: string }>) {
-    return {
-      id: c.id,
-      type: c.type,
-      title: c.title,
-      description: c.description,
-      payload: c.payload,
-      status: c.status,
-      createdBy: c.createdByUserId ? (userById.get(c.createdByUserId) ?? null) : null,
-      createdAt: c.createdAt,
-      updatedBy: c.updatedByUserId ? (userById.get(c.updatedByUserId) ?? null) : null,
-      updatedAt: c.updatedAt,
-    };
-  }
-
-  async function resolveCourse(tenantDb: typeof fastify.db, courseId: string) {
-    const [course] = await tenantDb.select({ id: courses.id, outlineOrder: courses.outlineOrder }).from(courses).where(eq(courses.id, courseId));
-    return course ?? null;
-  }
+  const resolveCourse = resolveCourseOutline;
 
   // GET /tenant/courses/:courseId/curriculum — spec FR-002, contracts §GET curriculum, extended to
   // also return standalone (module-less) content items and the course's outlineOrder — the frontend
@@ -325,7 +338,7 @@ const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
       const updateResult = await CourseService.updateLesson(
         { tenantId: request.user!.tenantId, userId: request.user!.id, db: request.tenantDb },
         contentItemId,
-        { title: body.title, description: body.description, payload: body.payload, status: body.status },
+        { title: body.title, description: body.description, payload: body.payload, status: body.status, businessObjectiveId: body.businessObjectiveId },
       );
       if (!updateResult.ok) {
         return sendCourseServiceError(reply, updateResult.error);
@@ -337,6 +350,11 @@ const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
       // standalone (appending to `courses.outlineOrder`); moving out of standalone into a real module
       // removes it from `outlineOrder` instead (a module-scoped item is never listed there).
       if (body.moduleId !== undefined && body.moduleId !== existing.moduleId) {
+        // Standalone Assessments — a courseless item was never in a module and can never be moved
+        // into one (there's no course for the target module to belong to).
+        if (!existing.courseId) {
+          return reply.code(422).send({ success: false, message: "A standalone assessment has no module to move" });
+        }
         let newPosition: number;
         let outlineOrderChange: "add" | "remove" | null = null;
         if (body.moduleId === null) {
@@ -394,10 +412,13 @@ const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
       }
       await deleteAllAttachmentsForEntity(request.tenantDb, "content_item", contentItemId);
       await request.tenantDb.delete(contentItems).where(eq(contentItems.id, contentItemId));
-      if (existing.moduleId === null) {
-        await removeFromOutlineOrder(request.tenantDb, existing.courseId, contentItemId);
+      // Standalone Assessments — no outline/course to update for a courseless item.
+      if (existing.courseId) {
+        if (existing.moduleId === null) {
+          await removeFromOutlineOrder(request.tenantDb, existing.courseId, contentItemId);
+        }
+        await revertToDraftIfPublished(request.tenantDb, existing.courseId);
       }
-      await revertToDraftIfPublished(request.tenantDb, existing.courseId);
       return reply.code(200).send({ success: true });
     },
   );

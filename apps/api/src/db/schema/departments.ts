@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, uniqueIndex, check, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, uniqueIndex, index, check, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "./tenants";
 import { users } from "./users";
@@ -51,5 +51,11 @@ export const departments = pgTable(
     // did not account for case.
     uniqueIndex("departments_tenant_id_name_unique").on(table.tenantId, sql`lower(${table.name})`),
     check("departments_status_check", sql`${table.status} in ('active', 'archived')`),
+    // `isDepartmentLeader` (team-write-validation.ts) runs `WHERE managerId = ? OR
+    // assistantManagerId = ?` on every member-archive attempt, and `department-hierarchy.ts` walks
+    // `parentDepartmentId` on every hierarchy read/write — all three were unindexed until now.
+    index("departments_manager_id_idx").on(table.managerId),
+    index("departments_assistant_manager_id_idx").on(table.assistantManagerId),
+    index("departments_parent_department_id_idx").on(table.parentDepartmentId),
   ],
 );

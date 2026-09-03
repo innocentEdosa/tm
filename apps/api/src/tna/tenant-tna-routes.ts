@@ -6,6 +6,7 @@ import { requireAnyPermission } from "../permissions/require-permission";
 import { tnaExercises, tnaExerciseTargets, TNA_TARGET_TYPES, type TnaTargetType } from "../db/schema/tna-exercises";
 import { tnaAssignments } from "../db/schema/tna-assignments";
 import { tnaResponses } from "../db/schema/tna-responses";
+import { tnaResponseApprovers } from "../db/schema/tna-response-approvers";
 import { departments } from "../db/schema/departments";
 import { businessObjectives } from "../db/schema/business-objectives";
 import { roles, userRoles, rolePermissions } from "../db/schema/roles";
@@ -25,6 +26,8 @@ import {
   getOrCreateDraftResponse,
   getWritableResponse,
   markAssignmentRespondedIfFirst,
+  isAssignmentVisibleToCaller,
+  recomputeResponseApprovalStatus,
 } from "./tna-shared";
 import { generateSessionToken, hashSessionToken } from "../platform-auth/session";
 import type { Db } from "../db/client";
@@ -614,12 +617,19 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   // GET /tenant/tna-exercises/:exerciseId/assignments/:assignmentId — admin drill-in to one
-  // response, including its custom field values (the answers).
+  // response, including its custom field values (the answers). Also reachable by someone with
+  // neither `tna.manage` nor `tna.view` who's an assigned approver on one of this assignment's
+  // responses (e.g. a CEO reaching it via a notification link) — see
+  // `isAssignmentVisibleToCaller`.
   fastify.get<{ Params: { exerciseId: string; assignmentId: string } }>(
     "/tenant/tna-exercises/:exerciseId/assignments/:assignmentId",
-    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view")] },
+    { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { assignmentId } = request.params;
+      if (!(await isAssignmentVisibleToCaller(request.tenantDb, request.user!.id, assignmentId))) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
       const [row] = await request.tenantDb
         .select({
           id: tnaAssignments.id,
@@ -912,7 +922,13 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const { assignmentId, responseId } = request.params;
       const [assignment] = await request.tenantDb
-        .select({ id: tnaAssignments.id, userId: tnaAssignments.userId, exerciseStatus: tnaExercises.status, endDate: tnaExercises.endDate })
+        .select({
+          id: tnaAssignments.id,
+          userId: tnaAssignments.userId,
+          exerciseStatus: tnaExercises.status,
+          endDate: tnaExercises.endDate,
+          exerciseCreatedByUserId: tnaExercises.createdByUserId,
+        })
         .from(tnaAssignments)
         .innerJoin(tnaExercises, eq(tnaExercises.id, tnaAssignments.tnaExerciseId))
         .where(eq(tnaAssignments.id, assignmentId));
@@ -940,6 +956,21 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         .set({ status: "submitted", submittedAt: new Date(), updatedAt: new Date() })
         .where(eq(tnaResponses.id, responseId));
       await markAssignmentRespondedIfFirst(request.tenantDb, assignmentId);
+
+      // The exercise's own creator reviews every response filed under it by default — a fresh
+      // response never has any approvers yet (it didn't exist until this call), so this is always
+      // a first insert, never a duplicate of a manually-assigned row. No "you've been asked to
+      // review" notification for this one (unlike a manual assignment) — the creator already knows
+      // they run this exercise, so that would just be noise about their own action.
+      if (assignment.exerciseCreatedByUserId) {
+        await request.tenantDb.insert(tnaResponseApprovers).values({
+          tenantId: request.user!.tenantId,
+          responseId,
+          userId: assignment.exerciseCreatedByUserId,
+          assignedByUserId: assignment.exerciseCreatedByUserId,
+        });
+        await recomputeResponseApprovalStatus(request.tenantDb, responseId);
+      }
 
       return { success: true, data: { id: responseId } };
     },

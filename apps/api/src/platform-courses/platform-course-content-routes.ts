@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
+import { buildPositionCase } from "../db/batch-update-positions";
 import { requireSuperAdminSession } from "../platform-auth/require-super-admin-session";
 import { platformCourses, platformCourseModules, platformCourseContentItems } from "../db/schema/platform-courses";
 import { CONTENT_ITEM_TYPES, validateContentItemPayload, type ContentItemType } from "../course-content/content-item-payload-validation";
@@ -192,9 +193,11 @@ const platformCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(422).send({ success: false, message: "moduleIds must exactly match the platform course's current module set" });
       }
 
-      for (let i = 0; i < submitted.length; i++) {
-        await fastify.db.update(platformCourseModules).set({ position: i }).where(eq(platformCourseModules.id, submitted[i]));
-      }
+      // One batched UPDATE instead of one per module — see buildPositionCase's own doc comment.
+      await fastify.db
+        .update(platformCourseModules)
+        .set({ position: buildPositionCase(platformCourseModules.id, submitted) })
+        .where(inArray(platformCourseModules.id, submitted));
 
       await recordPlatformCourseChange(request.superAdminDb!, fastify.pg.pool, platformCourseId, request.superAdmin!.id);
 
@@ -364,9 +367,11 @@ const platformCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(422).send({ success: false, message: "contentItemIds must exactly match the module's current content-item set" });
       }
 
-      for (let i = 0; i < submitted.length; i++) {
-        await fastify.db.update(platformCourseContentItems).set({ position: i }).where(eq(platformCourseContentItems.id, submitted[i]));
-      }
+      // One batched UPDATE instead of one per content item — see buildPositionCase's own doc comment.
+      await fastify.db
+        .update(platformCourseContentItems)
+        .set({ position: buildPositionCase(platformCourseContentItems.id, submitted) })
+        .where(inArray(platformCourseContentItems.id, submitted));
 
       await recordPlatformCourseChange(request.superAdminDb!, fastify.pg.pool, module.platformCourseId, request.superAdmin!.id);
 

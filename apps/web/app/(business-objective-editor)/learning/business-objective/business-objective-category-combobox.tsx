@@ -10,7 +10,7 @@ interface CategoryOption {
 }
 
 /** Autocomplete-with-create-option over the real category list — mirrors `CategoryCombobox`
- * (learning/courses/category-combobox.tsx) exactly: typing an unmatched name shows a "Create"
+ * (studio/contents/category-combobox.tsx) exactly: typing an unmatched name shows a "Create"
  * option, and the business-objective create/update endpoints resolve it (creating if needed) when
  * the form is submitted. Takes `subdomain` as a prop rather than `useSubdomain()` context since this
  * form isn't nested deep enough to need a `SubdomainProvider`. */

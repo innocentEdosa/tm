@@ -2,7 +2,7 @@
 
 // Course Marketplace spec (029), User Stories 1/2 — platform course metadata edit + curriculum
 // builder. UI-reuse follow-up: this now reuses the exact same Information/Curriculum tab components
-// the tenant course editor uses (`(dashboard-shell)/learning/courses/[courseId]/`), backed by
+// the tenant course editor uses (`(dashboard-shell)/studio/contents/[courseId]/`), backed by
 // `platformCourseEditorApi()` instead of a tenant `tenantCourseEditorApi(subdomain)` — see
 // `apps/web/lib/course-editor-adapter.ts`'s own doc comment for what that adapter covers and the
 // handful of tenant-only capabilities (course image, standalone lessons, per-item draft/published
@@ -18,10 +18,10 @@ import type { ApiResponse } from "@tm/types";
 import { Badge, Button } from "@tm/ui";
 import { CourseEditorApiProvider } from "@/lib/course-editor-context";
 import { platformCourseEditorApi } from "@/lib/course-editor-adapter";
-import InformationTab from "@/app/(dashboard-shell)/learning/courses/[courseId]/information-tab";
+import InformationTab from "@/app/(dashboard-shell)/studio/contents/[courseId]/information-tab";
 import PlatformCoursePerformancePanel from "./platform-course-performance-panel";
 
-const CurriculumShell = dynamic(() => import("@/app/(dashboard-shell)/learning/courses/[courseId]/curriculum-shell"), {
+const CurriculumShell = dynamic(() => import("@/app/(dashboard-shell)/studio/contents/[courseId]/curriculum-shell"), {
   ssr: false,
   loading: () => <div className="h-8 w-8 animate-spin rounded-full border-4 border-solid border-slate-300 border-t-transparent" />,
 });

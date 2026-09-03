@@ -4,6 +4,7 @@ import { registerTool } from "../tool-registry";
 import type { ToolContext } from "../types";
 import { CourseService, DELIVERY_MODES, DURATION_UNITS, GENERATION_LIMITS, validateGenerationPlan } from "../../courses/course-service";
 import { validateAssessmentQuestions } from "../../course-content/content-item-payload-validation";
+import { assessmentQuestionInput } from "./assessment-schema";
 
 /**
  * AI Foundation Phase 3 — the Courses domain, the second AI vertical slice after Forms. Every tool
@@ -813,14 +814,6 @@ registerTool({
   },
 });
 
-const assessmentQuestionInput = z.object({
-  type: z.enum(["multiple_choice", "true_false", "scenario"]),
-  text: z.string().max(1000).describe("The question itself. For a scenario question, include the situational context here."),
-  choices: z.array(z.string().max(300)).max(6).optional().describe("Required (at least 2) for multiple_choice/scenario; omit for true_false."),
-  correctAnswer: z.string().max(300).describe("Must exactly match one entry in choices (for multiple_choice/scenario), or be exactly \"true\"/\"false\" (for true_false)."),
-  explanation: z.string().max(500).optional().describe("Why this is the correct answer — shown to a learner after answering, if the course player supports it."),
-});
-
 /**
  * AI Assessment Refinement & Editing phase — Phase 0 audit finding: `generate_assessment` used to
  * ALSO regenerate an existing assessment via an optional `lessonId` (kept alongside `moduleId` as
@@ -966,6 +959,59 @@ registerTool({
     }
 
     const result = await CourseService.updateLesson(ctx, input.lessonId, { payload: { ...currentPayload, questions: input.questions } });
+    if (!result.ok) throw new Error(result.error.message);
+    return result.data;
+  },
+});
+
+/**
+ * Standalone Assessments AI Generation — the courseless sibling of `generate_assessment` above,
+ * added for the Assessment Builder's own "Create new assessment" modal
+ * (`ai/assessment-generation-routes.ts`'s one-shot HTTP route, mirroring how
+ * `course-generation-routes.ts` drives `generate_course_structure`). Deliberately a SEPARATE tool
+ * rather than making `generate_assessment`'s own `moduleId` optional — the exact ambiguity Phase 0
+ * already fixed once for `generate_assessment`/`update_assessment` (this file's own doc comment on
+ * `generateAssessmentInput`: an optional field silently branching behavior is a weaker signal to the
+ * model than a distinct, disambiguating tool tag). No `moduleId`/`assessmentType` field at all — a
+ * standalone assessment is always `type: "test"` (`tenant-assessment-routes.ts`'s own
+ * `POST /tenant/assessments` already hardcodes this and ignores any client-sent type), so there is
+ * nothing here for a model to get wrong.
+ */
+const generateStandaloneAssessmentInput = z
+  .object({
+    title: z.string().max(150).describe("The new standalone assessment's title."),
+    difficulty: z.enum(["beginner", "intermediate", "advanced"]).optional(),
+    questions: z.array(assessmentQuestionInput).min(1).max(30).describe("The complete set of generated questions for this brand-new assessment."),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.title.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "title is required", path: ["title"] });
+    }
+    const error = validateAssessmentQuestions(data.questions);
+    if (error) ctx.addIssue({ code: z.ZodIssueCode.custom, message: error, path: ["questions"] });
+  });
+
+registerTool({
+  name: "generate_standalone_assessment",
+  domain: "courses",
+  resource: "assessment",
+  operation: "generate_standalone",
+  description:
+    "Create a BRAND-NEW standalone quiz (give title + a generated set of quiz questions) with no course or module of its own — assignable directly to learners without a course. Use this instead of generate_assessment whenever the user wants a quiz that isn't attached to any course/module (generate_assessment always requires an existing moduleId; this tool never does). Never invent a correctAnswer that doesn't exactly match one of a question's own choices. Ground every question in what the user's request (and/or an uploaded document, if one was provided) actually covers — never fabricate specific facts or statistics. This never publishes the assessment — it's always created as a draft for a human to review. Mutating — requires human confirmation.",
+  inputSchema: generateStandaloneAssessmentInput,
+  requiredPermissions: ["course.manage"],
+  mutating: true,
+  requiresConfirmation: true,
+  scope: "tenant",
+  summarizeProposal(input) {
+    const lines: string[] = [`New standalone assessment "${input.title}" — ${input.questions.length} question(s):`];
+    input.questions.forEach((q: { text: string; type: string; correctAnswer: string }, i: number) => {
+      lines.push(`${i + 1}. [${q.type}] ${q.text} (answer: ${q.correctAnswer})`);
+    });
+    return lines.join("\n");
+  },
+  async execute(ctx: ToolContext, input) {
+    const result = await CourseService.createLesson(ctx, {}, { type: "test", title: input.title, payload: { questions: input.questions } });
     if (!result.ok) throw new Error(result.error.message);
     return result.data;
   },

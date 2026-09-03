@@ -2,6 +2,7 @@ import { pgTable, uuid, text, timestamp, index, uniqueIndex, check, type AnyPgCo
 import { sql } from "drizzle-orm";
 import { tenants } from "./tenants";
 import { tnaAssignments } from "./tna-assignments";
+import { users } from "./users";
 
 /**
  * One filled-out TNA response, child of `tna_assignments` — a department can have more than one
@@ -33,14 +34,33 @@ export const tnaResponses = pgTable(
       .references((): AnyPgColumn => tnaAssignments.id, { onDelete: "cascade" }),
     status: text("status").notNull().default("draft"),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    // Deliberately separate from `status` above: `status` is about whether the participant has
+    // finished filling the form in (draft/submitted), while `approvalStatus` is the admin-side
+    // review workflow that only ever starts once `status = 'submitted'` — a draft response is
+    // never assigned approvers. Recomputed from `tna_response_approvers` by
+    // `recomputeResponseApprovalStatus` (tna-shared.ts) after every assign/unassign/approve/reopen
+    // action, never hand-set ad hoc by a route: `pending` (no approver assigned yet), `under_review`
+    // (at least one assigned, not all approved), `approved` (one or more assigned and every one has
+    // `approvedAt` set).
+    approvalStatus: text("approval_status").notNull().default("pending"),
+    // Audit trail for the most recent "reopen for review" action (mirrors `tna_exercises`'
+    // `committedByUserId`/`committedAt` pair) — only ever set together, by the reopen route, and
+    // only meaningful once a response has been `approved` at least once.
+    reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+    reopenedByUserId: uuid("reopened_by_user_id").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("tna_responses_tenant_id_assignment_id_idx").on(table.tenantId, table.tnaAssignmentId),
+    index("tna_responses_tenant_id_approval_status_idx").on(table.tenantId, table.approvalStatus),
     uniqueIndex("tna_responses_one_draft_per_assignment_unique")
       .on(table.tnaAssignmentId)
       .where(sql`${table.status} = 'draft'`),
     check("tna_responses_status_check", sql`${table.status} in ('draft', 'submitted')`),
+    check(
+      "tna_responses_approval_status_check",
+      sql`${table.approvalStatus} in ('pending', 'under_review', 'approved')`,
+    ),
   ],
 );

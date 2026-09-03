@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { formDefinitions, customFieldValues } from "../db/schema/custom-fields";
 import { validateFieldValue, type FieldValidationError } from "./field-validation";
@@ -54,33 +54,28 @@ export async function writeCustomFieldValues(
     return;
   }
 
-  for (const key of submittedKeys) {
-    const field = fieldByKey.get(key)!;
-    const value = values[key];
-    const [existing] = await tenantDb
-      .select({ id: customFieldValues.id })
-      .from(customFieldValues)
-      .where(and(eq(customFieldValues.entityId, entityId), eq(customFieldValues.fieldId, field.id)));
-
-    if (existing) {
-      // Form Builder spec (033) FR-032 — re-saving refreshes `formVersionId` to whichever
-      // version is active *now*, not the one active when this value was first captured; the
-      // historical record is only meant to reflect the version active at each write's own time.
-      await tenantDb
-        .update(customFieldValues)
-        .set({ value, formVersionId: definition.activeVersionId, updatedAt: new Date() })
-        .where(eq(customFieldValues.id, existing.id));
-    } else {
-      await tenantDb.insert(customFieldValues).values({
+  // One batched upsert instead of a SELECT-then-INSERT/UPDATE pair per field (2×N sequential round
+  // trips on every member/department/TNA-entity save that has custom fields) — the unique constraint
+  // this relies on is `(tenantId, entityId, fieldId)` (custom-fields.ts), so a value already saved
+  // gets replaced in place, matching the previous per-field logic exactly.
+  await tenantDb
+    .insert(customFieldValues)
+    .values(
+      submittedKeys.map((key) => ({
         tenantId,
         formDefinitionId: definition.id,
         formVersionId: definition.activeVersionId,
         entityId,
-        fieldId: field.id,
-        value,
-      });
-    }
-  }
+        fieldId: fieldByKey.get(key)!.id,
+        value: values[key],
+      })),
+    )
+    .onConflictDoUpdate({
+      target: [customFieldValues.tenantId, customFieldValues.entityId, customFieldValues.fieldId],
+      // Form Builder spec (033) FR-032 — re-saving refreshes `formVersionId` to whichever version
+      // is active *now*, not the one active when this value was first captured.
+      set: { value: sql`excluded.value`, formVersionId: sql`excluded.form_version_id`, updatedAt: new Date() },
+    });
 }
 
 /** Convenience wrapper for callers with no earlier write in the same transaction to protect (the

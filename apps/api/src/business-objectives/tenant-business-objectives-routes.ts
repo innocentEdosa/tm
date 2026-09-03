@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { eq, asc, isNull } from "drizzle-orm";
+import { and, eq, asc, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
 import { requireAnyPermission } from "../permissions/require-permission";
@@ -7,6 +7,10 @@ import { businessObjectives } from "../db/schema/business-objectives";
 import { businessObjectiveCategories } from "../db/schema/business-objective-categories";
 import { departments } from "../db/schema/departments";
 import { users } from "../db/schema/users";
+import { contentItems } from "../db/schema/course-content";
+import { courses } from "../db/schema/courses";
+import { quizAttempts } from "../db/schema/quiz-attempts";
+import { resolveAssignedUserIds, resolveAssignedUserIdsForContentItem } from "../courses/tenant-course-routes";
 import { departmentIsActive } from "../tenant-auth/team-write-validation";
 import { resolveOrCreateBusinessObjectiveCategory } from "./business-objective-category-resolution";
 import { getFormFields } from "../custom-fields/field-key-uniqueness";
@@ -170,6 +174,63 @@ const tenantBusinessObjectivesRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
       return { success: true, data: row };
+    },
+  );
+
+  // GET /tenant/business-objectives/:businessObjectiveId/quiz-summary — Quiz & Assessment Module.
+  // The minimum useful integration on the objective side: which quizzes link to it, and each one's
+  // assignment/completion/score rollup, reusing `resolveAssignedUserIds`/`quiz_attempts` rather than a
+  // new analytics table. Deliberately no historical trend/dashboard beyond this — see spec's own
+  // "don't build an excessive analytics dashboard" instruction.
+  fastify.get<{ Params: { businessObjectiveId: string } }>(
+    "/tenant/business-objectives/:businessObjectiveId/quiz-summary",
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("business_objective.view", "business_objective.manage")] },
+    async (request, reply) => {
+      const { businessObjectiveId } = request.params;
+      const [objective] = await request.tenantDb.select({ id: businessObjectives.id }).from(businessObjectives).where(eq(businessObjectives.id, businessObjectiveId));
+      if (!objective) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      // Standalone Assessments — `leftJoin` (not `inner`), since a standalone quiz has no course at
+      // all (`courseId IS NULL`); `courseTitle` is simply absent for those rows.
+      const quizItems = await request.tenantDb
+        .select({ id: contentItems.id, title: contentItems.title, status: contentItems.status, courseId: contentItems.courseId, courseTitle: courses.title })
+        .from(contentItems)
+        .leftJoin(courses, eq(courses.id, contentItems.courseId))
+        .where(and(eq(contentItems.businessObjectiveId, businessObjectiveId), eq(contentItems.type, "test")));
+
+      const quizzes = await Promise.all(
+        quizItems.map(async (quizItem) => {
+          const assignedUserIds = quizItem.courseId
+            ? await resolveAssignedUserIds(request.tenantDb, quizItem.courseId)
+            : await resolveAssignedUserIdsForContentItem(request.tenantDb, quizItem.id);
+          const attempts = await request.tenantDb.select().from(quizAttempts).where(eq(quizAttempts.contentItemId, quizItem.id));
+          const submittedByUser = new Map<string, (typeof attempts)[number][]>();
+          for (const a of attempts.filter((a) => a.status === "submitted")) {
+            const list = submittedByUser.get(a.userId) ?? [];
+            list.push(a);
+            submittedByUser.set(a.userId, list);
+          }
+          const completedUserIds = assignedUserIds.filter((id) => submittedByUser.has(id));
+          const bestScores = completedUserIds.map((id) => Math.max(...submittedByUser.get(id)!.map((a) => a.percentScore ?? 0)));
+          const bestPassed = completedUserIds.map((id) => submittedByUser.get(id)!.some((a) => a.passed));
+          return {
+            id: quizItem.id,
+            title: quizItem.title,
+            status: quizItem.status,
+            courseId: quizItem.courseId,
+            courseTitle: quizItem.courseTitle,
+            assignedCount: assignedUserIds.length,
+            completedCount: completedUserIds.length,
+            completionRate: assignedUserIds.length > 0 ? Math.round((completedUserIds.length / assignedUserIds.length) * 10000) / 100 : null,
+            averageScore: bestScores.length > 0 ? Math.round((bestScores.reduce((s, v) => s + v, 0) / bestScores.length) * 100) / 100 : null,
+            passRate: bestPassed.length > 0 ? Math.round((bestPassed.filter(Boolean).length / bestPassed.length) * 10000) / 100 : null,
+          };
+        }),
+      );
+
+      return { success: true, data: { quizzes } };
     },
   );
 

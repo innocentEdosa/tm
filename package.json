@@ -6,6 +6,7 @@
     "dev": "turbo dev",
     "lint": "turbo lint",
     "type-check": "turbo type-check",
+    "test": "turbo test",
     "clean": "turbo clean",
     "docker:up": "bash scripts/docker-up.sh",
     "docker:down": "bash scripts/docker-down.sh"

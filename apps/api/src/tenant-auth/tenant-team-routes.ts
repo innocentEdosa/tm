@@ -1,31 +1,56 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyBaseLogger } from "fastify";
+import type { Pool } from "pg";
 import { alias } from "drizzle-orm/pg-core";
-import { and, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { requireTenantUserSession } from "./require-tenant-user-session";
 import { requireAnyPermission } from "../permissions/require-permission";
 import { resolveTeamVisibilityScope } from "./team-visibility";
-import { roleExists, departmentIsActive, isDepartmentLeader } from "./team-write-validation";
-import { getFormFields } from "../custom-fields/field-key-uniqueness";
-import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fields/save-values";
+import { roleExists, departmentIsActive, isDepartmentLeader, findRoleByName, findDepartmentByName } from "./team-write-validation";
 import { collectSubtreeIds } from "../departments/department-hierarchy";
 import { users } from "../db/schema/users";
 import { userRoles, roles, rolePermissions } from "../db/schema/roles";
 import { departments } from "../db/schema/departments";
 import { permissions } from "../db/schema/permissions";
 import { tenants } from "../db/schema/tenants";
-import { generateOneTimePassword, otpExpiryFromNow } from "./otp";
-import { hashPassword } from "../platform-auth/password";
+import { teamImportJobs } from "../db/schema/team-import";
+import { getFormFields } from "../custom-fields/field-key-uniqueness";
+import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fields/save-values";
+import { withTenantConnection } from "../db/with-tenant-connection";
+import { createTeamMember } from "./create-team-member";
 import { sendMemberInviteEmail } from "./mailer";
 
 const DEFAULT_PAGE_SIZE = 25;
 const inviter = alias(users, "inviter");
 
-interface PgErrorCause {
-  code?: string;
+// CSV bulk-import (Team Members) — a soft cap enforced both client-side (an immediate, clear
+// message the moment a too-large file is parsed, before ever uploading) and here server-side (a
+// real 422, never a silent truncation to the first N rows). Even with the async-job fix below, a
+// worst-case-sized import should still finish in a reasonable few minutes, not tie up the background
+// job indefinitely — this cap is what keeps that bounded.
+const BULK_IMPORT_MAX_ROWS = 500;
+
+// Invite emails are sent in small concurrent batches rather than one at a time — each SMTP send opens
+// its own connection with a ~2.5-3s timeout (mail/smtp-mail-sender.ts's CONNECTION_TIMEOUT_MS), so a
+// plain serial loop turns into multiple seconds *per row* (measured: 15 rows took 45.3s serially).
+// Independent SMTP connections can run in parallel safely; 8 at a time keeps this well short of
+// exhausting any per-provider rate limit while still cutting a 500-row worst case from ~25 minutes
+// down to a few.
+const EMAIL_CONCURRENCY = 8;
+
+interface BulkImportRowInput {
+  rowNumber?: number;
+  fullName?: string;
+  email?: string;
+  roleName?: string;
+  departmentName?: string;
+  customFieldValues?: Record<string, unknown>;
 }
 
-function pgErrorCode(err: unknown): string | undefined {
-  return (err as { cause?: PgErrorCause })?.cause?.code;
+interface BulkImportResultEntry {
+  row: number;
+  email: string;
+  status: "created" | "error";
+  message?: string;
 }
 
 /** contracts/tenant-auth-api.md. Deliberately minimal (spec Assumptions/FR-018): creates the
@@ -153,60 +178,20 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
 
       const tenantId = request.user!.tenantId;
 
-      // Spec 013 (Add/Edit Team Member), research.md §1 — validated before any write: a bad roleId
-      // used to reach an uncaught FK violation (a raw 500) only *after* the users row below was
-      // already committed, orphaning it with no role at all.
-      if (!(await roleExists(request.tenantDb, roleId))) {
-        return reply.code(422).send({ success: false, message: "Role not found" });
-      }
+      const result = await createTeamMember(
+        request.tenantDb,
+        { tenantId, invitedByUserId: request.user!.id },
+        { fullName, email, roleId, departmentId, customFieldValues },
+      );
 
-      // User Story 4 (Department Management spec 009, FR-010) — only an Active department in the
-      // caller's own tenant may be assigned; RLS already scopes this lookup, and the `active` filter
-      // keeps a client from assigning into an archived department via a direct API call.
-      if (departmentId && !(await departmentIsActive(request.tenantDb, departmentId))) {
-        return reply.code(422).send({ success: false, message: "Department not found or not active" });
-      }
-
-      // Spec 013 US3, research.md §5 — validated before any write, mirroring Department's own
-      // established order exactly (validate everything first, write only after all checks pass).
-      const fields = customFieldValues ? await getFormFields(request.tenantDb, "member") : [];
-      if (customFieldValues) {
-        const errors = validateCustomFieldValues(customFieldValues, fields);
-        if (errors.length > 0) {
-          return reply.code(422).send({ success: false, errors });
+      if (!result.ok) {
+        if (result.reason === "duplicate_email") {
+          return reply.code(409).send({ success: false, message: result.message });
         }
-      }
-
-      const oneTimePassword = generateOneTimePassword();
-
-      let createdUser: { id: string; email: string };
-      try {
-        [createdUser] = await request.tenantDb
-          .insert(users)
-          .values({
-            tenantId,
-            fullName,
-            email: email.trim().toLowerCase(),
-            passwordHash: await hashPassword(oneTimePassword),
-            mustChangePassword: true,
-            otpExpiresAt: otpExpiryFromNow(),
-            departmentId: departmentId ?? null,
-            invitedBy: request.user!.id,
-          })
-          .returning({ id: users.id, email: users.email });
-      } catch (err) {
-        if (pgErrorCode(err) === "23505") {
-          // FR-020: rejected only at the SAME tenant — the unique constraint is (tenant_id, email),
-          // so the same email at a different tenant is unaffected and would succeed there.
-          return reply.code(409).send({ success: false, message: "Email already in use at this tenant" });
+        if (result.reason === "custom_field_invalid") {
+          return reply.code(422).send({ success: false, errors: result.errors });
         }
-        throw err;
-      }
-
-      await request.tenantDb.insert(userRoles).values({ tenantId, userId: createdUser.id, roleId });
-
-      if (customFieldValues) {
-        await writeCustomFieldValues(request.tenantDb, tenantId, "member", createdUser.id, customFieldValues, fields);
+        return reply.code(422).send({ success: false, message: result.message });
       }
 
       try {
@@ -217,12 +202,134 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
           .select({ name: tenants.name })
           .from(tenants)
           .where(eq(tenants.id, tenantId));
-        await sendMemberInviteEmail(createdUser.email, oneTimePassword, tenant.name);
+        await sendMemberInviteEmail(result.email, result.oneTimePassword, tenant.name);
       } catch (err) {
         request.log.error(err, "Failed to send team-member invite email");
       }
 
-      return reply.code(201).send({ success: true, data: { id: createdUser.id, email: createdUser.email } });
+      return reply.code(201).send({ success: true, data: { id: result.id, email: result.email } });
+    },
+  );
+
+  // POST /tenant-auth/team/bulk-import — CSV Bulk Import of Team Members. "Send N emails serially in
+  // one request" fix: measured directly, 15 rows took 45.3s (every SMTP send hitting its own timeout,
+  // one after another) — for any real-world CSV size the request would time out or get aborted client-
+  // side even though every row had already committed independently in Postgres. Now mirrors the async-
+  // job pattern `ai/assessment-generation-routes.ts` already established for the same *shape* of
+  // problem (a slow one-shot server operation that shouldn't be tied to one HTTP request): create a
+  // `team_import_jobs` row fast, reply `202` with `{ jobId }` immediately, do the actual row processing
+  // and email sending in a detached background function (`runBulkImportJob` below) that the frontend
+  // polls via the two `GET .../jobs*` routes below — durable regardless of whether the modal (or the
+  // whole tab) is still open.
+  fastify.post<{ Body: { rows?: BulkImportRowInput[] } }>(
+    "/tenant-auth/team/bulk-import",
+    {
+      preHandler: [
+        requireTenantUserSession(),
+        requireAnyPermission("manage_team_members", "team.create"),
+      ],
+    },
+    async (request, reply) => {
+      const rows = request.body?.rows ?? [];
+      if (rows.length === 0) {
+        return reply.code(422).send({ success: false, message: "No rows to import." });
+      }
+      if (rows.length > BULK_IMPORT_MAX_ROWS) {
+        return reply.code(422).send({ success: false, message: `A single import supports up to ${BULK_IMPORT_MAX_ROWS} rows. Split this file and try again.` });
+      }
+
+      const tenantId = request.user!.tenantId;
+      const invitedByUserId = request.user!.id;
+
+      // Read up front, through the request's own (still-alive) connection — the background job can't
+      // use `request.tenantDb` (see its own doc comment), so whatever it needs from this request must
+      // be captured before replying.
+      const [tenant] = await request.tenantDb.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId));
+
+      const [job] = await request.tenantDb
+        .insert(teamImportJobs)
+        .values({ tenantId, userId: invitedByUserId, status: "processing", totalRows: rows.length, processedRows: 0, results: [] })
+        .returning({ id: teamImportJobs.id });
+
+      reply.code(202).send({ success: true, data: { jobId: job.id } });
+
+      // Detached — deliberately not awaited by the handler. Must NOT use `request.tenantDb`: that
+      // connection commits and is released back to the pool the instant `reply.send()` fires above
+      // (`plugins/tenant-context.ts`'s `onResponse` hook), so anything still running after the reply
+      // would be operating on a connection that may already be gone. `runBulkImportJob` opens its own
+      // connections via `withTenantConnection` instead. `.catch()` here is a last line of defense
+      // against an unhandled rejection — the function's own top-level try/catch should already prevent
+      // one, but this guarantees it regardless.
+      runBulkImportJob({
+        pool: fastify.pg.pool,
+        logger: fastify.log,
+        jobId: job.id,
+        tenantId,
+        invitedByUserId,
+        tenantName: tenant.name,
+        rows,
+      }).catch((err) => fastify.log.error({ err, jobId: job.id }, "Bulk team import: background job rejected unexpectedly"));
+    },
+  );
+
+  // GET /tenant-auth/team/bulk-import/jobs — the team list page's own "is an import still running"
+  // check on mount, so closing the modal (or a full reload) never loses track of it. Scoped to the
+  // tenant only (via RLS on `request.tenantDb`), not to `request.user!.id` — unlike the AI-generation
+  // jobs list, a bulk import another admin started still affects the same team list every
+  // `manage_team_members`/`team.create` holder is looking at, so it's worth surfacing to all of them.
+  fastify.get<{ Querystring: { status?: string } }>(
+    "/tenant-auth/team/bulk-import/jobs",
+    {
+      preHandler: [
+        requireTenantUserSession(),
+        requireAnyPermission("manage_team_members", "team.create"),
+      ],
+    },
+    async (request) => {
+      const conditions = request.query.status ? [eq(teamImportJobs.status, request.query.status)] : [];
+      const rows = await request.tenantDb
+        .select({
+          id: teamImportJobs.id,
+          status: teamImportJobs.status,
+          totalRows: teamImportJobs.totalRows,
+          processedRows: teamImportJobs.processedRows,
+          createdAt: teamImportJobs.createdAt,
+        })
+        .from(teamImportJobs)
+        .where(conditions.length > 0 ? and(...conditions) : undefined)
+        .orderBy(desc(teamImportJobs.createdAt))
+        .limit(5);
+      return { success: true, data: rows };
+    },
+  );
+
+  // GET /tenant-auth/team/bulk-import/jobs/:jobId — the modal's own polling target while it's open,
+  // and the list-page banner's polling target once a processing job's been discovered via the route
+  // above. No explicit tenant check needed — `request.tenantDb` is RLS-bound to the caller's own
+  // tenant, so a cross-tenant job id simply doesn't exist from this caller's point of view (the same
+  // "RLS does the scoping" reasoning `execution-state-machine.ts`'s own doc comments rely on).
+  fastify.get<{ Params: { jobId: string } }>(
+    "/tenant-auth/team/bulk-import/jobs/:jobId",
+    {
+      preHandler: [
+        requireTenantUserSession(),
+        requireAnyPermission("manage_team_members", "team.create"),
+      ],
+    },
+    async (request, reply) => {
+      const [job] = await request.tenantDb
+        .select({
+          status: teamImportJobs.status,
+          totalRows: teamImportJobs.totalRows,
+          processedRows: teamImportJobs.processedRows,
+          results: teamImportJobs.results,
+        })
+        .from(teamImportJobs)
+        .where(eq(teamImportJobs.id, request.params.jobId));
+      if (!job) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      return { success: true, data: job };
     },
   );
 
@@ -351,5 +458,154 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 };
+
+/**
+ * The slow part of bulk import — row processing and email sending, now a detached background
+ * continuation instead of running inline inside the request. Each row still runs through its own
+ * `withTenantConnection`-scoped connection (unchanged, already-correct logic) — critical correctness
+ * point, unchanged from before this fix: `createTeamMember`'s duplicate-email path lets a real
+ * Postgres unique-violation happen (caught internally, returned as a typed result rather than thrown),
+ * and once any statement inside a transaction fails, Postgres marks that whole transaction aborted —
+ * no further statement can run in it, even one whose own JS-level error was already handled. A
+ * dedicated connection per row keeps one row's failure fully independent of every other row's outcome.
+ *
+ * The progress-recording write after each row (`recordRowProgress`) deliberately runs through its OWN
+ * separate `withTenantConnection` call, never inside the same transaction as the row-processing one
+ * above — for the exact same reason: if that row's own transaction hit a caught Postgres error, trying
+ * to write the progress update in the same transaction would itself fail with "current transaction is
+ * aborted", losing the very progress record meant to capture that row's failure.
+ *
+ * Always reaches `status: 'completed'` once every row has been attempted and every invite email
+ * attempted — even if the loop itself throws unexpectedly partway through (the outer try/catch below
+ * still marks the job completed afterward), so polling can never hang forever waiting on a job that
+ * silently died. Per-row failure is normal and expected here, not a job-level failure — this table has
+ * no `'failed'` status at all (see `team-import.ts`'s own doc comment).
+ */
+async function runBulkImportJob({
+  pool,
+  logger,
+  jobId,
+  tenantId,
+  invitedByUserId,
+  tenantName,
+  rows,
+}: {
+  pool: Pool;
+  logger: FastifyBaseLogger;
+  jobId: string;
+  tenantId: string;
+  invitedByUserId: string;
+  tenantName: string;
+  rows: BulkImportRowInput[];
+}): Promise<void> {
+  const invitesToSend: { email: string; oneTimePassword: string }[] = [];
+
+  try {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const rowNumber = row.rowNumber ?? i + 1;
+      const fullName = row.fullName?.trim();
+      const email = row.email?.trim();
+      const roleName = row.roleName?.trim();
+
+      let resultEntry: BulkImportResultEntry;
+
+      // Defense in depth — the client's own preview step already filters these out, but this
+      // endpoint never trusts that; a malformed row here is a real per-row error, not something that
+      // aborts the rest of the batch.
+      if (!fullName || !email || !roleName) {
+        resultEntry = { row: rowNumber, email: email ?? "", status: "error", message: "Full name, email, and role are required." };
+      } else {
+        try {
+          const rowResult = await withTenantConnection(pool, tenantId, async (tenantDb) => {
+            const role = await findRoleByName(tenantDb, roleName);
+            if (!role) {
+              return { ok: false as const, message: `Role "${roleName}" not found — check spelling or create it first in Settings → Roles.` };
+            }
+
+            let departmentId: string | undefined;
+            if (row.departmentName?.trim()) {
+              const department = await findDepartmentByName(tenantDb, row.departmentName.trim());
+              if (!department) {
+                return {
+                  ok: false as const,
+                  message: `Department "${row.departmentName.trim()}" not found or not active — check spelling or create it first in Settings → Departments.`,
+                };
+              }
+              departmentId = department.id;
+            }
+
+            const created = await createTeamMember(
+              tenantDb,
+              { tenantId, invitedByUserId },
+              { fullName, email, roleId: role.id, departmentId, customFieldValues: row.customFieldValues },
+            );
+            if (!created.ok) {
+              return { ok: false as const, message: created.message };
+            }
+            return { ok: true as const, email: created.email, oneTimePassword: created.oneTimePassword };
+          });
+
+          if (!rowResult.ok) {
+            resultEntry = { row: rowNumber, email, status: "error", message: rowResult.message };
+          } else {
+            resultEntry = { row: rowNumber, email: rowResult.email, status: "created" };
+            invitesToSend.push({ email: rowResult.email, oneTimePassword: rowResult.oneTimePassword });
+          }
+        } catch (err) {
+          // An unexpected failure (not one of createTeamMember's own typed results) — still recorded
+          // as a per-row error rather than aborting the rest of the batch.
+          logger.error({ err, rowNumber }, "Bulk team import: row failed unexpectedly");
+          resultEntry = { row: rowNumber, email, status: "error", message: "Something went wrong importing this row." };
+        }
+      }
+
+      await recordRowProgress(pool, tenantId, jobId, resultEntry).catch((err) =>
+        logger.error({ err, jobId, rowNumber }, "Bulk team import: failed to record row progress"),
+      );
+    }
+  } catch (err) {
+    logger.error({ err, jobId }, "Bulk team import: row-processing loop failed unexpectedly");
+  }
+
+  // Sent after every row has been processed — small concurrent batches rather than one at a time (see
+  // `EMAIL_CONCURRENCY`'s own doc comment for why). Best-effort per email either way: a failed send
+  // must never retroactively mark an already-created row as failed — `sendMemberInviteEmail` itself
+  // never throws (mail/send-mail.ts's `sendMail` catches and logs internally), the `.catch()` here is
+  // defense in depth only.
+  for (let i = 0; i < invitesToSend.length; i += EMAIL_CONCURRENCY) {
+    const batch = invitesToSend.slice(i, i + EMAIL_CONCURRENCY);
+    await Promise.all(
+      batch.map((invite) =>
+        sendMemberInviteEmail(invite.email, invite.oneTimePassword, tenantName).catch((err) =>
+          logger.error(err, "Failed to send team-member invite email (bulk import)"),
+        ),
+      ),
+    );
+  }
+
+  await withTenantConnection(pool, tenantId, (tenantDb) =>
+    tenantDb.update(teamImportJobs).set({ status: "completed", updatedAt: new Date() }).where(eq(teamImportJobs.id, jobId)),
+  ).catch((err) => logger.error({ err, jobId }, "Bulk team import: failed to mark job completed"));
+}
+
+/** Appends one row's outcome to the job's `results` array and increments `processedRows` by exactly
+ * one — always through its own fresh connection (see `runBulkImportJob`'s own doc comment on why it
+ * can never share a transaction with that row's own processing). Uses a raw `||` jsonb-concat plus an
+ * arithmetic increment, both computed server-side in the same statement, so concurrent-looking calls
+ * (there aren't any today — rows are processed sequentially — but nothing here assumes that) can never
+ * clobber each other the way a read-modify-write from the application side could. */
+async function recordRowProgress(pool: Pool, tenantId: string, jobId: string, result: BulkImportResultEntry): Promise<void> {
+  await withTenantConnection(pool, tenantId, (tenantDb) =>
+    tenantDb
+      .update(teamImportJobs)
+      .set({
+        processedRows: sql`${teamImportJobs.processedRows} + 1`,
+        results: sql`${teamImportJobs.results} || ${JSON.stringify([result])}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(eq(teamImportJobs.id, jobId)),
+  );
+}
 
 export default tenantTeamRoutes;

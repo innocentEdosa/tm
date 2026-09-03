@@ -2,26 +2,35 @@
 
 import { useState } from "react";
 import { Search } from "lucide-react";
-import ReviewsTabContent from "./reviews-tab-content";
 
 type TabKey = "search" | "overview" | "qa" | "notes" | "reviews" | "learning-tools";
 
-const TEXT_TABS: { key: Exclude<TabKey, "search">; label: string }[] = [
+const TEXT_TABS: { key: Exclude<TabKey, "search" | "reviews">; label: string }[] = [
   { key: "overview", label: "Overview" },
   { key: "qa", label: "Q&A" },
   { key: "notes", label: "Notes" },
-  { key: "reviews", label: "Reviews" },
   { key: "learning-tools", label: "Learning tools" },
 ];
 
 /**
  * The tab strip below the lesson media (spec ask: match Udemy's own Overview/Q&A/Notes/Reviews/
- * Learning-tools row, minus "Announcements"). "Overview" (title/description/mark-complete/
- * resources), "Search", and "Reviews" have real content today — Q&A/Notes/Learning-tools are stubs,
- * filled in one at a time as their own reference screenshot arrives.
+ * Learning-tools row, minus "Announcements") — the course player only; the standalone Assessment
+ * Player (`my-assessments/[assessmentId]`) dropped this entirely in favor of a full-screen quiz, with
+ * only a "Leave a rating" header button surviving from it.
+ *
+ * Deliberately knows nothing about courses itself — `reviews` is already the fully-built tab content
+ * (or omitted entirely), built by the caller via `review-target.ts` + `ReviewsTabContent`, so this
+ * component only ever decides *whether* a Reviews tab shows, never *what* it shows.
  */
-export default function PlayerTabs({ courseId, overview }: { courseId: string; overview: React.ReactNode }) {
+export default function PlayerTabs({ overview, reviews }: { overview: React.ReactNode; reviews?: React.ReactNode }) {
   const [active, setActive] = useState<TabKey>("overview");
+  const tabs: { key: Exclude<TabKey, "search">; label: string }[] = [
+    TEXT_TABS[0],
+    TEXT_TABS[1],
+    TEXT_TABS[2],
+    ...(reviews ? [{ key: "reviews" as const, label: "Reviews" }] : []),
+    TEXT_TABS[3],
+  ];
 
   return (
     <div>
@@ -36,7 +45,7 @@ export default function PlayerTabs({ courseId, overview }: { courseId: string; o
           <Search className="h-4 w-4" />
         </button>
 
-        {TEXT_TABS.map((tab) => (
+        {tabs.map((tab) => (
           <button
             key={tab.key}
             type="button"
@@ -60,7 +69,7 @@ export default function PlayerTabs({ courseId, overview }: { courseId: string; o
           </div>
         )}
         {active === "overview" && overview}
-        {active === "reviews" && <ReviewsTabContent courseId={courseId} />}
+        {active === "reviews" && reviews}
         {(active === "qa" || active === "notes" || active === "learning-tools") && (
           <p className="py-10 text-center text-sm text-muted">Nothing here yet.</p>
         )}

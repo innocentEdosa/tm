@@ -1,13 +1,23 @@
-import { PageHeader } from "@tm/ui";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { getTenantSession } from "@/lib/tenant-session";
+import DashboardHomeClient from "./dashboard-home-client";
 
-// Shared "more to come" empty state (spec FR-003) — identical for every role. Real per-role
-// dashboard content (team roster, Training Requests, approvals, etc.) is deferred to a later
-// spec (spec.md Clarifications, 2026-07-04); this is deliberately not fabricated data of any kind.
-export default function DashboardHomePage() {
-  return (
-    <PageHeader
-      title="Welcome to your dashboard"
-      subtitle="This is where your day-to-day tools will live. We're still building this out — check back soon."
-    />
-  );
+// The rest of this dashboard (team roster, Training Requests, approvals, etc.) is still deferred to
+// a later spec — Personal Learning Analytics (this pass) is the first piece of real, non-fabricated
+// content here: a compact "My Learning" widget for the signed-in user's own courses/assessments/
+// participation, self-scoped exactly like the full breakdown at /learning/analytics.
+export default async function DashboardHomePage() {
+  const headerList = await headers();
+  const subdomain = headerList.get("x-tenant-subdomain") ?? "";
+  const session = await getTenantSession(subdomain);
+
+  if (!session.authenticated) {
+    redirect("/tenant");
+  }
+  if (session.mustChangePassword) {
+    redirect("/set-password");
+  }
+
+  return <DashboardHomeClient subdomain={subdomain} />;
 }

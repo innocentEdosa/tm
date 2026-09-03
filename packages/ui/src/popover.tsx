@@ -31,7 +31,7 @@ export function Popover({ trigger, children, width = 320, align = "end", classNa
   const [internalOpen, setInternalOpen] = useState(false);
   const isControlled = controlledOpen !== undefined;
   const open = isControlled ? controlledOpen : internalOpen;
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const [position, setPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -56,13 +56,50 @@ export function Popover({ trigger, children, width = 320, align = "end", classNa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Recomputed off `open` itself (not just the trigger's own click) so a controlled open — set
-  // programmatically by a parent — still positions the panel against this popover's anchor.
+  // Recomputed off `open` itself (not just the trigger's own click), and on resize (a panel
+  // positioned against a trigger that's since moved — e.g. the window was resized while open —
+  // would otherwise stay pinned to its stale, possibly now off-screen, coordinates). Clamped into
+  // the viewport on every axis: a trigger near the right/bottom edge (a compact option-row picker
+  // in a narrow drawer, e.g.) would otherwise position the panel partly or fully off-screen,
+  // exactly as wide as `width` past the window edge — nothing about `getBoundingClientRect` +
+  // "open below-left of the trigger" accounts for the viewport's own bounds on its own.
   useEffect(() => {
     if (!open || !anchorRef.current) return;
-    const rect = anchorRef.current.getBoundingClientRect();
-    const left = align === "end" ? rect.right - width : rect.left;
-    setPosition({ top: rect.bottom + 8, left });
+    const margin = 8;
+
+    function reposition() {
+      const rect = anchorRef.current!.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+
+      let left = align === "end" ? rect.right - width : rect.left;
+      left = Math.min(left, viewportWidth - width - margin);
+      left = Math.max(left, margin);
+
+      // Stays below the trigger normally; once the trigger is low enough that there's barely any
+      // room left underneath it, clamping `top` alone would still let the panel's own height push
+      // its bottom edge off-screen — capping `maxHeight` to whatever space actually remains (with
+      // its own internal scroll, `overflow-y-auto` below) is what keeps the *entire* panel
+      // reachable rather than just its clamped top edge.
+      const top = Math.min(rect.bottom + margin, viewportHeight - margin);
+      const maxHeight = Math.max(viewportHeight - top - margin, 120);
+
+      setPosition({ top, left, maxHeight });
+    }
+
+    reposition();
+    window.addEventListener("resize", reposition);
+    // Capture phase, not bubble — a `scroll` event doesn't bubble at all, so a listener on
+    // `window` in the (default) bubble phase only ever hears the window's own scroll, never a
+    // scrollable ancestor's own internal scroll (e.g. `.drawer-body`, `@tm/web`). The panel itself
+    // is `fixed` (viewport-relative, not the anchor's own scroll container), so without this it
+    // stays pinned to the screen coordinates it opened at while its trigger scrolls right out from
+    // under it — the capture-phase listener is what keeps it actually following the trigger.
+    window.addEventListener("scroll", reposition, true);
+    return () => {
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition, true);
+    };
   }, [open, align, width]);
 
   function toggleOpen() {
@@ -84,8 +121,8 @@ export function Popover({ trigger, children, width = 320, align = "end", classNa
           <div
             ref={panelRef}
             data-popover
-            style={{ top: position.top, left: position.left, width }}
-            className={`fixed z-50 divide-y divide-border overflow-hidden rounded-lg border border-border bg-white shadow-card-md ${className}`.trim()}
+            style={{ top: position.top, left: position.left, width, maxHeight: position.maxHeight }}
+            className={`fixed z-50 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-white shadow-card-md ${className}`.trim()}
           >
             {typeof children === "function" ? children(close) : children}
           </div>,
@@ -118,7 +155,7 @@ export function PopoverMenuItem({ icon, title, subtitle, hero = false, showChevr
     >
       <span className={`flex shrink-0 items-center justify-center rounded-lg bg-slate-100 text-secondary ${subtitle ? "h-9 w-9" : "h-7 w-7"}`}>{icon}</span>
       <span className="flex-1">
-        <span className={`block text-primary ${subtitle ? "font-semibold" : "text-sm font-medium"}`}>{title}</span>
+        <span className={`block text-sm text-primary ${subtitle ? "font-semibold" : "font-medium"}`}>{title}</span>
         {subtitle && <span className="block text-sm text-muted">{subtitle}</span>}
       </span>
       {showChevron && <ChevronRight className="mt-2 h-4 w-4 shrink-0 text-secondary" />}

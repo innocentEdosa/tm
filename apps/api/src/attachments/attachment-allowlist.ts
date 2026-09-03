@@ -9,8 +9,25 @@ import { MAX_VIDEO_SIZE_BYTES } from "../storage/multipart-config";
  */
 const ALLOWLIST: Record<string, { contentTypes: string[]; maxSizeBytes: number }> = {
   content_item: {
-    contentTypes: ["image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"],
-    maxSizeBytes: 25 * 1024 * 1024, // 25 MB
+    // Quiz & Assessment Module — a question's own image/video/audio media (and a multiple-choice
+    // answer's "Answer with image" image) is stored the same way as any other lesson resource, so it
+    // shares this same allowlist entry rather than a new `entity_type`. `audio/*`/`video/*` are new
+    // here specifically for that short question-level media (never a full lesson video — that's
+    // `content_item_video` below, sized and multipart-uploaded for a much larger file).
+    contentTypes: [
+      "image/jpeg",
+      "image/png",
+      "image/gif",
+      "image/webp",
+      "application/pdf",
+      "audio/mpeg",
+      "audio/wav",
+      "audio/webm",
+      "video/mp4",
+      "video/webm",
+      "video/quicktime",
+    ],
+    maxSizeBytes: 50 * 1024 * 1024, // 50 MB — raised from 25 MB to leave headroom for a short video/audio clip
   },
   course: {
     contentTypes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
@@ -40,6 +57,16 @@ const ALLOWLIST: Record<string, { contentTypes: string[]; maxSizeBytes: number }
    * advertises. */
   ai_course_generation_document: {
     contentTypes: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/jpeg", "image/png", "image/webp"],
+    maxSizeBytes: 10 * 1024 * 1024, // 10 MB
+  },
+  /** AI-Assisted Assessment Generation's "Generate from document" upload
+   * (`ai/assessment-generation-routes.ts`). Unlike `ai_course_generation_document` above, this is
+   * PDF/DOCX only — no images — because `document-extraction.ts` (the only text-extraction path this
+   * route uses; assessment generation has no multimodal-image branch) only knows how to read those
+   * two formats. Same ephemeral scratch-upload treatment as the course document: read once, deleted
+   * immediately after. */
+  ai_assessment_generation_document: {
+    contentTypes: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
     maxSizeBytes: 10 * 1024 * 1024, // 10 MB
   },
 };

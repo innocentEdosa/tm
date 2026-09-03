@@ -11,7 +11,7 @@ import type { ApiResponse } from "@tm/types";
 import { Badge, Button, Input } from "@tm/ui";
 import { CourseEditorApiProvider } from "@/lib/course-editor-context";
 import { platformCourseEditorApi } from "@/lib/course-editor-adapter";
-import CreateCourseMenu from "@/app/(dashboard-shell)/learning/courses/create-course-menu";
+import CreateCourseMenu from "@/app/(dashboard-shell)/studio/contents/create-course-menu";
 
 const API_BASE = "/platform-api";
 

@@ -1,13 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useQuery, useQueries } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { PageHeader } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { SubdomainProvider, useSubdomain } from "@/lib/subdomain-context";
 import type { Course } from "@/lib/course-api-types";
-import { fetchCourseCardData } from "./fetch-course-card-data";
+import { fetchCourseCardDataBatch, buildCourseCardData } from "./fetch-course-card-data";
 import type { CourseCardData, UpcomingLearningItem } from "./types";
 import CourseCard from "./course-card";
 import UpcomingLearningsPanel from "./upcoming-learnings-panel";
@@ -52,16 +52,22 @@ function MyCoursesInner() {
     },
   });
   const courses = coursesQuery.data ?? [];
+  const courseIds = useMemo(() => courses.map((c) => c.id), [courses]);
 
-  const cardQueries = useQueries({
-    queries: courses.map((course) => ({
-      queryKey: ["my-course-card", course.id, subdomain],
-      queryFn: () => fetchCourseCardData(course, subdomain),
-    })),
+  // One batched request for every visible course's card data, instead of 4 requests PER course
+  // (curriculum/progress/authors/reviews) — see fetch-course-card-data.ts's own doc comment.
+  const cardDataQuery = useQuery({
+    queryKey: ["my-course-card-data", subdomain, courseIds.join(",")],
+    queryFn: () => fetchCourseCardDataBatch(courseIds, subdomain),
+    enabled: courseIds.length > 0,
   });
-  const cardsStillLoading = courses.length > 0 && cardQueries.some((q) => q.isLoading);
-  const someCardsFailed = cardQueries.some((q) => q.isError);
-  const cardData = cardQueries.map((q) => q.data).filter((d): d is CourseCardData => !!d);
+  const cardsStillLoading = courses.length > 0 && cardDataQuery.isLoading;
+  const someCardsFailed = cardDataQuery.isError;
+  const cardData = useMemo(() => {
+    const raw = cardDataQuery.data;
+    if (!raw) return [];
+    return courses.map((course) => (raw[course.id] ? buildCourseCardData(course, raw[course.id]) : null)).filter((d): d is CourseCardData => !!d);
+  }, [courses, cardDataQuery.data]);
 
   const categories = useMemo(() => {
     const names = new Set(courses.map((c) => c.category?.name).filter((n): n is string => !!n));

@@ -7,7 +7,7 @@ import { Popover } from "@tm/ui";
 import { tenantFetch, openAttachment } from "@/lib/tenant-api-client";
 import { useSubdomain } from "@/lib/subdomain-context";
 import { buildCourseOutline, type Curriculum, type ContentItem, type Attachment } from "@/lib/course-api-types";
-import { TYPE_ICON, TYPE_LABEL } from "@/app/(dashboard-shell)/learning/courses/[courseId]/content-item-type-picker";
+import { TYPE_ICON, TYPE_LABEL } from "@/app/(dashboard-shell)/studio/contents/[courseId]/content-item-type-picker";
 
 type ProgressStatus = "not_started" | "in_progress" | "completed" | "failed";
 

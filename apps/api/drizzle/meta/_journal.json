@@ -1141,6 +1141,118 @@
       "when": 1787387171990,
       "tag": "0162_add_tna_exercise_archived_at",
       "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1787431858670,
+      "tag": "0163_quiz_attempts_and_content_item_business_objective",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1787431859670,
+      "tag": "0164_rls_quiz_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1787431860670,
+      "tag": "0165_lock_quiz_attempts_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 166,
+      "version": "7",
+      "when": 1787491688343,
+      "tag": "0166_standalone_assessments_nullable_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 167,
+      "version": "7",
+      "when": 1787882715122,
+      "tag": "0167_ai_generation_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "7",
+      "when": 1787882756752,
+      "tag": "0168_rls_ai_generation_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "7",
+      "when": 1787882801299,
+      "tag": "0169_lock_ai_generation_jobs_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "7",
+      "when": 1787902215806,
+      "tag": "0170_team_import_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "7",
+      "when": 1787902250562,
+      "tag": "0171_rls_team_import_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 172,
+      "version": "7",
+      "when": 1787902292478,
+      "tag": "0172_lock_team_import_jobs_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "7",
+      "when": 1788030995190,
+      "tag": "0173_dashing_grim_reaper",
+      "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "7",
+      "when": 1788031210730,
+      "tag": "0174_course_reviews_content_item_target",
+      "breakpoints": true
+    },
+    {
+      "idx": 175,
+      "version": "7",
+      "when": 1788086100814,
+      "tag": "0175_tna_responses_approval_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "7",
+      "when": 1788086304090,
+      "tag": "0176_tna_response_approvers",
+      "breakpoints": true
+    },
+    {
+      "idx": 177,
+      "version": "7",
+      "when": 1788086399187,
+      "tag": "0177_rls_tna_response_approvers_comments",
+      "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1788086400098,
+      "tag": "0178_lock_tna_response_approvers_comments_grants",
+      "breakpoints": true
     }
   ]
 }

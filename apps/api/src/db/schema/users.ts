@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, boolean, integer, timestamp, unique, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, boolean, integer, timestamp, unique, index, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { tenants } from "./tenants";
 import { departments } from "./departments";
 
@@ -41,5 +41,13 @@ export const users = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [unique("users_tenant_id_email_unique").on(table.tenantId, table.email)],
+  (table) => [
+    unique("users_tenant_id_email_unique").on(table.tenantId, table.email),
+    // `departmentId` is filtered on every department roster/member-count query
+    // (`groupBy(users.departmentId)` in tenant-department-routes.ts); `archivedAt IS NULL` is the
+    // default filter on every team-list view. The existing `(tenantId, email)` unique index doesn't
+    // cover either — both were unindexed until now.
+    index("users_department_id_idx").on(table.departmentId),
+    index("users_tenant_id_archived_at_idx").on(table.tenantId, table.archivedAt),
+  ],
 );
