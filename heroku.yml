@@ -1,5 +1,5 @@
 build:
   docker:
-    web: apps/api/Dockerfile
+    web: Dockerfile.api
 run:
   web: node dist/index.js
