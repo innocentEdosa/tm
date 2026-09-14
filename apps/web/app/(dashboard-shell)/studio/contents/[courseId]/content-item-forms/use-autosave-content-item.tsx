@@ -93,9 +93,3 @@ export function useAutoSaveContentItem(courseId: string, target: ContentItemTarg
 
   return { savedItemId, status, scheduleSave, flushSave };
 }
-
-export function AutoSaveIndicator({ status }: { status: AutoSaveStatus }) {
-  if (status === "saving") return <span className="text-sm text-muted">Saving…</span>;
-  if (status === "saved") return <span className="text-sm text-green-600">Saved</span>;
-  return <span className="text-sm text-muted">Not yet saved</span>;
-}

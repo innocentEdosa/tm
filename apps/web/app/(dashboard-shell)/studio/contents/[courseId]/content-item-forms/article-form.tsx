@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Card, Input, Button, RichTextEditor } from "@tm/ui";
+import { Card, Input, RichTextEditor } from "@tm/ui";
 import { type ContentItemTarget, type ContentItem } from "@/lib/course-api-types";
-import { useAutoSaveContentItem, AutoSaveIndicator } from "./use-autosave-content-item";
-import { LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
+import { useAutoSaveContentItem } from "./use-autosave-content-item";
+import { FormCloseButton, LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
 
 /** The `article` content-item form — Lesson Details (title/description), Lesson Content (a rich-text
  * body, or an external URL — at least one required, matching `content-item-payload-validation.ts`'s
@@ -29,9 +29,15 @@ export default function ArticleForm({
   const [body, setBody] = useState(editingItem?.payload.body ?? "");
   const [externalUrl, setExternalUrl] = useState(editingItem?.payload.externalUrl ?? "");
   const [showExternalUrl, setShowExternalUrl] = useState(Boolean(editingItem?.payload.externalUrl));
-  const { status, savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+  const { savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [contentTouched, setContentTouched] = useState(false);
+  const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
+  const contentError = contentTouched && !body.trim() && !externalUrl.trim() ? "Add body text or an external URL" : undefined;
 
   function save(next: { title: string; description: string; body: string; externalUrl: string }) {
+    if (!next.title.trim() || (!next.body.trim() && !next.externalUrl.trim())) return; // don't save while invalid — surfaced as titleError/contentError once the field's touched
     scheduleSave({
       type: "article",
       title: next.title,
@@ -41,13 +47,17 @@ export default function ArticleForm({
   }
 
   return (
-    <Card>
+    <Card className="relative">
+      <FormCloseButton onClose={onClose} />
+
       <LessonDetailsSection
         title={title}
         onTitleChange={(value) => {
           setTitle(value);
           save({ title: value, description, body, externalUrl });
         }}
+        onTitleBlur={() => setTitleTouched(true)}
+        titleError={titleError}
         description={description}
         onDescriptionChange={(value) => {
           setDescription(value);
@@ -67,9 +77,13 @@ export default function ArticleForm({
             placeholder="Write the article…"
             onChange={(html) => {
               setBody(html);
+              // RichTextEditor has no onBlur to hook — treat the first edit as "touched" since that's
+              // the earliest signal this component can give.
+              setContentTouched(true);
               save({ title, description, body: html, externalUrl });
             }}
           />
+          {contentError && <p className="field-error">{contentError}</p>}
         </div>
 
         {showExternalUrl ? (
@@ -98,6 +112,7 @@ export default function ArticleForm({
                 setExternalUrl(e.target.value);
                 save({ title, description, body, externalUrl: e.target.value });
               }}
+              onBlur={() => setContentTouched(true)}
             />
           </div>
         ) : (
@@ -112,13 +127,6 @@ export default function ArticleForm({
       </div>
 
       <LessonResourcesSection contentItemId={savedItemId} />
-
-      <div className="mt-10 flex items-center gap-3">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Done
-        </Button>
-        <AutoSaveIndicator status={status} />
-      </div>
     </Card>
   );
 }

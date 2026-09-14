@@ -13,7 +13,8 @@
     "@tiptap/pm": "^3.28.0",
     "@tiptap/react": "^3.28.0",
     "@tiptap/starter-kit": "^3.28.0",
-    "lucide-react": "^1.23.0"
+    "lucide-react": "^1.23.0",
+    "recharts": "^3.10.1"
   },
   "devDependencies": {
     "@tm/tsconfig": "workspace:*",

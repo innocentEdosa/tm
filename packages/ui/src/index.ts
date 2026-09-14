@@ -37,3 +37,9 @@ export type {
   NavEntry,
   NavSection,
 } from "./app-shell";
+export { ActivityChart, ACTIVITY_PARTICIPATION_COLOR, ACTIVITY_QUIZ_COLOR, formatDurationShort } from "./activity-chart";
+export type { ActivityChartProps, ActivityDatum } from "./activity-chart";
+export { PerformanceGauge } from "./performance-gauge";
+export type { PerformanceGaugeProps, PerformanceCategory } from "./performance-gauge";
+export { TrendLineChart } from "./trend-line-chart";
+export type { TrendLineChartProps, TrendDatum } from "./trend-line-chart";

@@ -107,13 +107,18 @@ export default function ReviewsTab({ courseId, readOnly, currentUserEmail }: { c
 
   return (
     <div>
-      <div className="mb-1 flex items-center gap-2">
-        <h2 className="text-lg font-semibold text-primary">Reviews</h2>
-        <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-border px-2 text-xs font-medium text-secondary">
-          {allReviews.length}
-        </span>
+      <div className="mb-6 flex items-center gap-3">
+        <MessageSquare className="h-7 w-7 shrink-0 text-secondary" aria-hidden="true" />
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xl font-bold text-primary">Reviews</h2>
+            <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-border px-2 text-xs font-medium text-secondary">
+              {allReviews.length}
+            </span>
+          </div>
+          <p className="text-sm text-muted">It can take up to 24 hours for a new rating or review to appear on your course&apos;s public page.</p>
+        </div>
       </div>
-      <p className="mb-4 text-sm text-muted">It can take up to 24 hours for a new rating or review to appear on your course&apos;s public page.</p>
 
       <div className="mb-6 grid grid-cols-3 gap-4">
         <Card>

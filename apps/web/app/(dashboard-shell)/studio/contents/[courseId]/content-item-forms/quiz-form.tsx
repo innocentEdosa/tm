@@ -32,8 +32,8 @@ import { type ContentItemTarget, type ContentItemType, type ContentItem, type As
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import { useOptionalSubdomain } from "@/lib/subdomain-context";
 import { tenantFetch } from "@/lib/tenant-api-client";
-import { useAutoSaveContentItem, AutoSaveIndicator, type AutoSaveStatus } from "./use-autosave-content-item";
-import { LessonDetailsSection, SectionHeading } from "./lesson-form-sections";
+import { useAutoSaveContentItem, type AutoSaveStatus } from "./use-autosave-content-item";
+import { FormCloseButton, LessonDetailsSection, SectionHeading } from "./lesson-form-sections";
 import QuestionEditorPanel, { QUESTION_TYPE_LABELS, emptyQuestion } from "./quiz-question-editor";
 import BusinessObjectiveSelect from "./business-objective-select";
 import QuizResultsPanel from "./quiz-results-panel";
@@ -233,20 +233,24 @@ export default function QuizForm({
   tab?: QuizFormTab;
   onTabChange?: (tab: QuizFormTab) => void;
   /** Pixel height of the parent's own sticky header (back button/title/actions + Details/Questions/
-   * Results tab row) — only meaningful together with a controlled `tab`. The Questions tab's sidebar
-   * is `position: sticky` at this offset (not `top-0`) so it settles in below that header instead of
-   * sliding underneath it once both are pinned during scroll. Defaults to 0 (no offset needed when
-   * uncontrolled — this form renders inline, with no sibling header of its own to account for). */
+   * Results tab row) — only meaningful together with a controlled `tab`. Since that header is
+   * `position: sticky` (in normal flow, reserving its own space), the Questions tab's two columns just
+   * need their height capped to `calc(100vh - this offset)` so they fill the remaining viewport and
+   * scroll internally, rather than running long and pushing the header (or the page) around. Defaults
+   * to 0 (no offset needed when uncontrolled — this form renders inline, with no sibling header of its
+   * own to account for). */
   questionsSidebarTopOffsetPx?: number;
-  /** Pixel height of the parent's own sticky *footer* (the standalone assessment fullscreen editor's
-   * floating Save/Publish bar) — subtracted from the sidebar's `calc(100vh - …)` height alongside
-   * `questionsSidebarTopOffsetPx`, so the sidebar leaves room for it instead of running underneath.
-   * Defaults to 0 (no footer to account for when uncontrolled). */
+  /** Pixel height of the parent's own floating *footer* (the standalone assessment fullscreen editor's
+   * Save/Publish bar). That footer is `position: fixed` and simply overlays the tail end of the
+   * Questions tab's two columns rather than them reserving space for it, so this is applied as
+   * `padding-bottom` on the question list itself — otherwise the last question(s) scroll to a position
+   * underneath the footer with no way to scroll further and reveal them. Defaults to 0 (no footer to
+   * account for when uncontrolled). */
   questionsSidebarBottomOffsetPx?: number;
   /** Lets a parent with its own header (the standalone assessment fullscreen editor's Save button)
    * trigger an immediate, non-debounced save from outside, and reflect this form's save status in its
-   * own header instead of the inline `AutoSaveIndicator` footer (hidden when controlled — see below).
-   * Omit both for the default uncontrolled behavior — autosave alone, as before. */
+   * own header — this form itself shows no save-status text either way (autosave is silent). Omit
+   * both for the default uncontrolled behavior — autosave alone, as before. */
   saveNowRef?: React.MutableRefObject<(() => void) | null>;
   onSaveStatusChange?: (status: AutoSaveStatus) => void;
 }) {
@@ -289,7 +293,11 @@ export default function QuizForm({
   const { status, savedItemId, scheduleSave, flushSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
 
+  const [titleTouched, setTitleTouched] = useState(false);
+  const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
+
   function save(next: { title: string; description: string; questions: AssessmentQuestion[]; settings: typeof settings }) {
+    if (!next.title.trim()) return; // don't save while invalid — surfaced as titleError once touched (controlled mode's own flushSave, below, is unaffected — that header has its own validation)
     scheduleSave({ type: "test" as ContentItemType, title: next.title, description: next.description || undefined, payload: { questions: next.questions, settings: next.settings } });
   }
 
@@ -460,6 +468,8 @@ export default function QuizForm({
         setTitle(value);
         save({ title: value, description, questions, settings });
       }}
+      onTitleBlur={() => setTitleTouched(true)}
+      titleError={titleError}
       description={description}
       onDescriptionChange={(value) => {
         setDescription(value);
@@ -565,11 +575,9 @@ export default function QuizForm({
         {/* Both columns are capped to exactly the remaining viewport height and scroll internally
             (rather than letting the page itself grow taller) — otherwise a tall question editor would
             run underneath the standalone assessment editor's floating Save/Publish footer instead of
-            scrolling above it. The parent header is `position: fixed` (not `sticky`), so it no longer
-            reserves its own space in normal flow — this container needs its own explicit `marginTop`
-            of the same height to sit below it instead of starting at the very top of the viewport,
-            underneath it. */}
-        <div className="flex overflow-hidden" style={{ height: sidebarHeight, marginTop: questionsSidebarTopOffsetPx }}>
+            scrolling above it. The parent header is `position: sticky`, so it already reserves its own
+            space in normal flow — no extra `marginTop` needed here, just the height cap. */}
+        <div className="flex overflow-hidden" style={{ height: sidebarHeight }}>
           <aside className="flex h-full w-72 shrink-0 flex-col overflow-y-auto border-r border-border bg-white">
             <div className="flex shrink-0 items-center justify-between px-4 py-3">
               <span className="text-xs font-semibold tracking-wide text-muted uppercase">Question{questions.length ? ` (${questions.length})` : ""}</span>
@@ -616,7 +624,11 @@ export default function QuizForm({
             ) : (
               <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
                 <SortableContext items={questions.map((q, i) => q.id ?? String(i))} strategy={verticalListSortingStrategy}>
-                  <ul>
+                  {/* The floating Save/Publish footer overlays the tail end of this scroll region without
+                      reserving space for it (see the height-cap comment above), so without this padding
+                      the last row(s) end up scrolled to a position underneath the footer with no way to
+                      scroll further and reveal them. */}
+                  <ul style={{ paddingBottom: questionsSidebarBottomOffsetPx }}>
                     {filteredQuestions.map((question) => (
                       <SidebarQuestionRow
                         key={question.id}
@@ -679,9 +691,9 @@ export default function QuizForm({
   }
 
   return (
-    <Card style={{marginTop: questionsSidebarTopOffsetPx 
-    
-    }}>
+    <Card className={!isTabControlled ? "relative" : undefined}>
+      {!isTabControlled && <FormCloseButton onClose={onClose} />}
+
       {(!isTabControlled || tab === "details") && detailsSection}
 
       {!isTabControlled && (
@@ -812,18 +824,6 @@ export default function QuizForm({
       )}
 
       {tab === "results" && savedItemId && <QuizResultsPanel contentItemId={savedItemId} />}
-
-      {/* The standalone assessment fullscreen editor has a real back button in its own header and
-       * saves fully automatically — this "Done"/status footer is only shown for the course-nested
-       * curriculum editor, which has neither. */}
-      {!isTabControlled && (
-        <div className="mt-6 flex items-center gap-3 border-t border-border pt-4">
-          <Button type="button" variant="outline" onClick={onClose}>
-            Done
-          </Button>
-          <AutoSaveIndicator status={status} />
-        </div>
-      )}
 
       {settingsDrawer}
     </Card>

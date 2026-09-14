@@ -28,11 +28,13 @@ import tenantCourseRoutes from "./courses/tenant-course-routes";
 import tenantCourseAuthorRoutes from "./courses/tenant-course-author-routes";
 import tenantCourseReviewRoutes from "./courses/tenant-course-review-routes";
 import tenantCourseCardDataRoutes from "./courses/tenant-course-card-data-routes";
+import tenantUserEnrolledCoursesRoutes from "./courses/tenant-user-enrolled-courses-routes";
 import tenantCourseAssignmentRoutes from "./course-assignments/tenant-course-assignment-routes";
 import tenantCourseContentRoutes from "./course-content/tenant-course-content-routes";
 import tenantAttachmentRoutes from "./attachments/tenant-attachment-routes";
 import tenantVideoUploadRoutes from "./attachments/tenant-video-upload-routes";
 import tenantProgressRoutes from "./progress/tenant-progress-routes";
+import tenantUserLearningSummaryRoutes from "./progress/tenant-user-learning-summary-routes";
 import tenantQuizRoutes from "./quiz-attempts/tenant-quiz-routes";
 import tenantAssessmentRoutes from "./assessments/tenant-assessment-routes";
 import tenantScormUploadRoutes from "./scorm/tenant-scorm-upload-routes";
@@ -47,6 +49,7 @@ import tenantFormBuilderRoutes from "./form-builder/tenant-form-builder-routes";
 import aiRoutes from "./ai/routes";
 import courseGenerationRoutes from "./ai/course-generation-routes";
 import assessmentGenerationRoutes from "./ai/assessment-generation-routes";
+import videoGenerationRoutes from "./ai/video-generation-routes";
 import themeRoutes from "./platform-settings/theme-routes";
 import tenantNotificationRoutes from "./notifications/tenant-notification-routes";
 
@@ -131,11 +134,13 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   await server.register(tenantCourseAuthorRoutes);
   await server.register(tenantCourseReviewRoutes);
   await server.register(tenantCourseCardDataRoutes);
+  await server.register(tenantUserEnrolledCoursesRoutes);
   await server.register(tenantCourseAssignmentRoutes);
   await server.register(tenantCourseContentRoutes);
   await server.register(tenantAttachmentRoutes);
   await server.register(tenantVideoUploadRoutes);
   await server.register(tenantProgressRoutes);
+  await server.register(tenantUserLearningSummaryRoutes);
   await server.register(tenantQuizRoutes);
   await server.register(tenantAssessmentRoutes);
   await server.register(tenantScormUploadRoutes);
@@ -150,6 +155,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   await server.register(aiRoutes);
   await server.register(courseGenerationRoutes);
   await server.register(assessmentGenerationRoutes);
+  await server.register(videoGenerationRoutes);
   await server.register(themeRoutes);
   await server.register(tenantNotificationRoutes);
 

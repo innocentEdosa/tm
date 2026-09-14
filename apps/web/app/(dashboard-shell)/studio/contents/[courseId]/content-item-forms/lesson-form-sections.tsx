@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { File, Link2, Plus, Upload, X } from "lucide-react";
 import { Input, Button } from "@tm/ui";
@@ -16,16 +16,39 @@ export function SectionHeading({ children, first = false }: { children: React.Re
   return <p className={`${first ? "" : "mt-6"} mb-3 text-base font-semibold text-primary`}>{children}</p>;
 }
 
+/** Every content-item form's close control — every field autosaves as it's edited, so there's
+ * nothing to confirm/save before leaving; a corner "X" (not a bottom "Done" button implying an
+ * action) makes that explicit. The parent `<Card>` needs `className="relative"` for this to
+ * position correctly. */
+export function FormCloseButton({ onClose }: { onClose: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Close"
+      onClick={onClose}
+      className="absolute top-4 right-4 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-100 hover:text-primary"
+    >
+      <X className="h-4 w-4" />
+    </button>
+  );
+}
+
 /** "Lesson Details" — title + optional description, identical across every content type (spec: the
- * type-specific fields live in "Lesson Content" instead, matching each type's own `payload` shape). */
+ * type-specific fields live in "Lesson Content" instead, matching each type's own `payload` shape).
+ * `titleError`/`onTitleBlur` are optional — a caller not doing inline validation just omits both and
+ * gets the old plain-`Input` behavior. */
 export function LessonDetailsSection({
   title,
   onTitleChange,
+  onTitleBlur,
+  titleError,
   description,
   onDescriptionChange,
 }: {
   title: string;
   onTitleChange: (value: string) => void;
+  onTitleBlur?: () => void;
+  titleError?: string;
   description: string;
   onDescriptionChange: (value: string) => void;
 }) {
@@ -33,7 +56,7 @@ export function LessonDetailsSection({
     <>
       <SectionHeading first>Lesson Details</SectionHeading>
       <div className="flex flex-col gap-3">
-        <Input label="Title" value={title} onChange={(e) => onTitleChange(e.target.value)} required />
+        <Input label="Title" value={title} onChange={(e) => onTitleChange(e.target.value)} onBlur={onTitleBlur} error={titleError} required />
         <div>
           <label className="field-label" htmlFor="lesson-description">
             Description
@@ -69,20 +92,32 @@ function ResourceRow({ kind, title, onRemove }: { kind: "file" | "link"; title: 
 
 /** A click-or-drag file dropzone — the "Downloadable file" resource type's own picker, generalized
  * (accept/hint text) so other upload UIs (the video-lesson upload method) reuse the exact same
- * click-or-drag mechanics and visual treatment rather than a second dropzone implementation. */
+ * click-or-drag mechanics and visual treatment rather than a second dropzone implementation.
+ * `autoOpen` triggers the native file picker itself the instant this mounts (video-form.tsx's upload
+ * method wants the OS picker to open immediately rather than making the admin click the dropzone a
+ * second time) — safe to fire from a mount effect since it's still a direct consequence of the click
+ * that caused this component to render in the first place. */
 export function FileDropzone({
   onFileSelected,
   disabled,
   accept = RESOURCE_ALLOWLIST_ACCEPT,
   hint = "Images or PDF, up to 25 MB",
+  autoOpen = false,
 }: {
   onFileSelected: (file: File) => void;
   disabled: boolean;
   accept?: string;
   hint?: string;
+  autoOpen?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  useEffect(() => {
+    if (autoOpen && !disabled) inputRef.current?.click();
+    // Only ever on mount — this dropzone only exists for the one "idle" episode it was rendered for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div
@@ -233,99 +268,100 @@ export function LessonResourcesSection({ contentItemId, excludeAttachmentId }: {
     invalidate();
   }
 
+  // Hidden entirely (not just its add-resource controls) until the lesson has been saved — a
+  // resource needs a real content item to attach to, and a heading + explanatory text with nothing
+  // actionable underneath it read as broken rather than helpful.
+  if (!contentItemId) return null;
+
   return (
     <>
       <SectionHeading>Lesson Resources</SectionHeading>
       <p className="mb-3 text-sm text-muted">A resource is any type of document or link that can help students in this lesson.</p>
 
-      {!contentItemId ? (
-        <p className="text-sm text-muted">Fill in the lesson details above first — resources can be added once this lesson is saved.</p>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {resources.length > 0 && (
-            <ul>
-              {resources.map((r) => (
-                <ResourceRow key={r.id} kind={r.kind} title={r.fileName} onRemove={() => handleRemove(r.id)} />
-              ))}
-            </ul>
-          )}
+      <div className="flex flex-col gap-3">
+        {resources.length > 0 && (
+          <ul>
+            {resources.map((r) => (
+              <ResourceRow key={r.id} kind={r.kind} title={r.fileName} onRemove={() => handleRemove(r.id)} />
+            ))}
+          </ul>
+        )}
 
-          {error && <p className="banner-error">{error}</p>}
+        {error && <p className="banner-error">{error}</p>}
 
-          {!showAddForm ? (
-            <button
-              type="button"
-              className="flex w-fit cursor-pointer items-center gap-1 text-sm font-medium text-primary hover:underline"
-              onClick={() => setShowAddForm(true)}
-            >
-              <Plus className="h-4 w-4" />
-              Add a resource
-            </button>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <div>
-                <label className="field-label" htmlFor="resource-type">
-                  Resource type
-                </label>
-                <select id="resource-type" className="field-input" value={resourceType} onChange={(e) => setResourceType(e.target.value as "file" | "link")}>
-                  <option value="file">{RESOURCE_TYPE_LABEL.file}</option>
-                  {api.supportsResourceLinks && <option value="link">{RESOURCE_TYPE_LABEL.link}</option>}
-                </select>
-              </div>
-
-              {resourceType === "file" ? (
-                <>
-                  <FileDropzone onFileSelected={handleFileSelected} disabled={uploading} />
-                  {fileName && fileProgress !== null && (
-                    <div>
-                      <p className="text-sm text-muted">{fileProgress < 100 ? `Uploading ${fileName}…` : `Added ${fileName}`}</p>
-                      <div className="h-2 w-full overflow-hidden rounded bg-neutral-soft">
-                        <div className="h-full bg-accent" style={{ width: `${fileProgress}%` }} />
-                      </div>
-                    </div>
-                  )}
-                  {api.supportsFileManager && (
-                    <button
-                      type="button"
-                      className="flex w-fit cursor-pointer items-center gap-1 text-sm font-medium text-primary hover:underline"
-                      onClick={() => setPickerOpen(true)}
-                    >
-                      <File className="h-4 w-4" />
-                      Or choose from existing files
-                    </button>
-                  )}
-                </>
-              ) : (
-                <>
-                  <Input label="Title" value={linkTitle} onChange={(e) => setLinkTitle(e.target.value)} />
-                  <Input label="URL" type="url" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
-                </>
-              )}
-
-              <div className="flex gap-2">
-                {resourceType === "link" && (
-                  <Button type="button" variant="outline" size="sm" className="w-fit" onClick={handleAddLink}>
-                    Add link
-                  </Button>
-                )}
-                <Button type="button" variant="secondary" size="sm" className="w-fit" onClick={closeAddForm}>
-                  Cancel
-                </Button>
-              </div>
+        {!showAddForm ? (
+          <button
+            type="button"
+            className="flex w-fit cursor-pointer items-center gap-1 text-sm font-medium text-primary hover:underline"
+            onClick={() => setShowAddForm(true)}
+          >
+            <Plus className="h-4 w-4" />
+            Add a resource
+          </button>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div>
+              <label className="field-label" htmlFor="resource-type">
+                Resource type
+              </label>
+              <select id="resource-type" className="field-input" value={resourceType} onChange={(e) => setResourceType(e.target.value as "file" | "link")}>
+                <option value="file">{RESOURCE_TYPE_LABEL.file}</option>
+                {api.supportsResourceLinks && <option value="link">{RESOURCE_TYPE_LABEL.link}</option>}
+              </select>
             </div>
-          )}
 
-          <ExistingFilePicker
-            open={pickerOpen}
-            onClose={() => setPickerOpen(false)}
-            title="Choose an existing file"
-            allowedContentTypes={CONTENT_ITEM_RESOURCE_CONTENT_TYPES}
-            onUse={handleUseExisting}
-            usingId={reusingId}
-            error={reuseError}
-          />
-        </div>
-      )}
+            {resourceType === "file" ? (
+              <>
+                <FileDropzone onFileSelected={handleFileSelected} disabled={uploading} />
+                {fileName && fileProgress !== null && (
+                  <div>
+                    <p className="text-sm text-muted">{fileProgress < 100 ? `Uploading ${fileName}…` : `Added ${fileName}`}</p>
+                    <div className="h-2 w-full overflow-hidden rounded bg-neutral-soft">
+                      <div className="h-full bg-accent" style={{ width: `${fileProgress}%` }} />
+                    </div>
+                  </div>
+                )}
+                {api.supportsFileManager && (
+                  <button
+                    type="button"
+                    className="flex w-fit cursor-pointer items-center gap-1 text-sm font-medium text-primary hover:underline"
+                    onClick={() => setPickerOpen(true)}
+                  >
+                    <File className="h-4 w-4" />
+                    Or choose from existing files
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <Input label="Title" value={linkTitle} onChange={(e) => setLinkTitle(e.target.value)} />
+                <Input label="URL" type="url" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
+              </>
+            )}
+
+            <div className="flex gap-2">
+              {resourceType === "link" && (
+                <Button type="button" variant="outline" size="sm" className="w-fit" onClick={handleAddLink}>
+                  Add link
+                </Button>
+              )}
+              <Button type="button" variant="secondary" size="sm" className="w-fit" onClick={closeAddForm}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <ExistingFilePicker
+          open={pickerOpen}
+          onClose={() => setPickerOpen(false)}
+          title="Choose an existing file"
+          allowedContentTypes={CONTENT_ITEM_RESOURCE_CONTENT_TYPES}
+          onUse={handleUseExisting}
+          usingId={reusingId}
+          error={reuseError}
+        />
+      </div>
     </>
   );
 }

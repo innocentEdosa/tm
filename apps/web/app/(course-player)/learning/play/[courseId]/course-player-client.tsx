@@ -122,8 +122,8 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
   const completedItems = flattened.filter((i) => progressByItemId.get(i.id) === "completed").length;
   const percent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
 
-  async function setProgress(contentItemId: string, status: ProgressStatus) {
-    await tenantFetch(`/content-items/${contentItemId}/progress`, { method: "PUT", subdomain, body: { status } });
+  async function setProgress(contentItemId: string, status: ProgressStatus, score?: { scoreRaw: number; scoreMin: number; scoreMax: number }) {
+    await tenantFetch(`/content-items/${contentItemId}/progress`, { method: "PUT", subdomain, body: { status, ...score } });
     queryClient.invalidateQueries({ queryKey: ["player-progress", courseId, subdomain] });
   }
 
@@ -140,6 +140,13 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
     return item.type === "test";
   }
 
+  // A scenario's completion/score is driven entirely by `scenario-content-player.tsx`'s own
+  // finish-the-branching-walk flow (`onScenarioComplete` below) — same "graded, not manually toggled"
+  // reasoning as `isQuizItem`.
+  function isScenarioItem(item: ContentItem): boolean {
+    return item.type === "scenario";
+  }
+
   useEffect(() => {
     if (!activeItem || isScormItem(activeItem)) return;
     if (markedInProgressRef.current.has(activeItem.id)) return;
@@ -150,9 +157,13 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
   }, [activeItem?.id]);
 
   function toggleComplete(item: ContentItem) {
-    if (isScormItem(item) || isQuizItem(item)) return;
+    if (isScormItem(item) || isQuizItem(item) || isScenarioItem(item)) return;
     const current = progressByItemId.get(item.id) ?? "not_started";
     setProgress(item.id, current === "completed" ? "in_progress" : "completed");
+  }
+
+  function handleScenarioComplete(item: ContentItem, result: { passed: boolean; scoreRaw: number; scoreMax: number }) {
+    setProgress(item.id, result.passed ? "completed" : "failed", { scoreRaw: result.scoreRaw, scoreMin: 0, scoreMax: result.scoreMax });
   }
 
   if (courseQuery.isError || curriculumQuery.isError) {
@@ -208,7 +219,11 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
           {activeItem ? (
             <>
               <div className="bg-black">
-                <LessonMedia item={activeItem} onVideoEnded={() => setProgress(activeItem.id, "completed")} />
+                <LessonMedia
+                  item={activeItem}
+                  onVideoEnded={() => setProgress(activeItem.id, "completed")}
+                  onScenarioComplete={(result) => handleScenarioComplete(activeItem, result)}
+                />
               </div>
 
               <div className="flex items-center justify-between border-b border-border px-4 py-3">
@@ -236,7 +251,7 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
                   <div className="flex flex-col gap-4">
                     <div className="flex items-start justify-between gap-4">
                       <h1 className="text-lg font-semibold text-primary">{activeItem.title}</h1>
-                      {!isScormItem(activeItem) && !isQuizItem(activeItem) && (
+                      {!isScormItem(activeItem) && !isQuizItem(activeItem) && !isScenarioItem(activeItem) && (
                         <Button
                           variant={progressByItemId.get(activeItem.id) === "completed" ? "secondary" : "primary"}
                           size="sm"

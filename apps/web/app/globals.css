@@ -247,6 +247,25 @@ select.field-input:not([multiple]) {
          focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cta;
 }
 
+/* `Modal`'s `scrollableBody` opt-in — fixed-height panel, header pinned via `shrink-0`, only
+   `.modal-body-scroll` (wrapping `children`) scrolls. Mirrors `.drawer-panel > .modal-header` /
+   `.drawer-body` below; declared after `.modal-panel` so `p-0` wins over its `p-6`. */
+.modal-panel-scrollable {
+  @apply flex h-[85vh] max-h-[85vh] flex-col overflow-hidden p-0;
+}
+.modal-panel-scrollable .modal-header {
+  @apply mb-0 shrink-0 border-b border-border px-6 pb-4 pt-6;
+}
+/* `Modal`'s `subHeader` slot — always pinned chrome (a step indicator, etc.) between the header and
+   the scrolling body, never inside `.modal-body-scroll` itself. `shrink-0` only does anything when an
+   ancestor is a flex container (true for `.modal-panel-scrollable`); harmless no-op otherwise. */
+.modal-subheader {
+  @apply shrink-0 border-b border-border bg-white px-6 py-4;
+}
+.modal-body-scroll {
+  @apply min-h-0 flex-1 overflow-y-auto px-6 py-6;
+}
+
 /* ─── Drawer (packages/ui `Drawer`) ───────────────────────────── */
 
 @keyframes drawer-overlay-fade-in {
@@ -402,7 +421,7 @@ select.field-input:not([multiple]) {
   @apply cursor-not-allowed text-disabled hover:bg-transparent hover:text-disabled;
 }
 .shell-nav-item-icon {
-  @apply h-4 w-4 shrink-0;
+  @apply hidden h-4 w-4 shrink-0;
 }
 .shell-nav-item-label {
   @apply flex-1 truncate text-left;

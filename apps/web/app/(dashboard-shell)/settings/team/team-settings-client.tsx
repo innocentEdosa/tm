@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, type ComponentType, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal, X } from "lucide-react";
 import { Button, Input, Card, Badge, PageHeader, Pagination, Drawer } from "@tm/ui";
@@ -53,6 +54,7 @@ interface MemberRow {
   id: string;
   fullName: string;
   email: string;
+  avatarUrl: string | null;
   roleId: string;
   roleName: string;
   departmentId: string | null;
@@ -70,25 +72,12 @@ interface MemberListMeta {
   reason: "no_department_assigned" | null;
 }
 
-function MemberAvatar({ fullName }: { fullName: string }) {
+function MemberAvatar({ fullName, avatarUrl }: { fullName: string; avatarUrl?: string | null }) {
+  if (avatarUrl) {
+    // eslint-disable-next-line @next/next/no-img-element -- presigned R2 URL, no next/image domain config for it
+    return <img src={avatarUrl} alt="" className="shell-profile-avatar h-8 w-8 rounded-full object-cover" />;
+  }
   return <span className="shell-profile-avatar">{fullName.charAt(0).toUpperCase()}</span>;
-}
-
-// Label-left/value-right row, matching the reference profile-panel layout (a fixed-width label
-// column beside the value) rather than the stacked label-above-value treatment used elsewhere in
-// this codebase. No divider between rows, per direct product feedback.
-function ProfileFieldRow({ label, value, placeholder }: { label: string; value: React.ReactNode; placeholder: string }) {
-  const isEmpty = value === null || value === undefined || value === "";
-  return (
-    <div className="flex items-center gap-6 py-3">
-      <span className="w-36 shrink-0 text-sm text-slate-500">{label}</span>
-      {isEmpty ? (
-        <span className="text-sm italic text-slate-400">{placeholder}</span>
-      ) : (
-        <span className="text-sm font-medium text-primary">{value}</span>
-      )}
-    </div>
-  );
 }
 
 // Spec 013 (Add/Edit Team Member) — the Role and Department fields are required to be searchable,
@@ -365,12 +354,6 @@ function RowActionsMenu({
   );
 }
 
-const PROFILE_TABS = [
-  { key: "profile", label: "Profile" },
-  { key: "activity", label: "Activity" },
-] as const;
-type ProfileTabKey = (typeof PROFILE_TABS)[number]["key"];
-
 export default function TeamSettingsClient({
   subdomain,
   currentUserId,
@@ -385,6 +368,7 @@ export default function TeamSettingsClient({
   canManageMembers: boolean;
 }) {
   const queryClient = useQueryClient();
+  const router = useRouter();
 
   const departmentsQuery = useQuery({
     queryKey: ["team-departments", subdomain],
@@ -419,12 +403,6 @@ export default function TeamSettingsClient({
   const [page, setPage] = useState(1);
   const [listError, setListError] = useState<string | null>(null);
 
-  // Profile drawer (spec 012, User Story 4) — the "member" form's custom fields are the same set
-  // for every member, fetched once and reused; only the values are per-member and lazy-fetched when
-  // a row is clicked (research.md §4/§7 — reuses the existing, already-generic Custom Fields
-  // Framework routes, no new endpoint).
-  const [viewTargetId, setViewTargetId] = useState<string | null>(null);
-
   // Form Builder spec (033) — the effective form (system + platform + tenant fields, merged and
   // ordered) replaces the old `GET /form-fields?formKey=member` fetch. `full_name`/`email`/
   // `role_id`/`department_id` are `isSystem` rows this page still renders with dedicated
@@ -433,8 +411,6 @@ export default function TeamSettingsClient({
   const { form: memberEffectiveForm } = useEffectiveForm("member", subdomain);
   const layoutFields = memberEffectiveForm?.steps.flatMap((step) => step.sections.flatMap((section) => section.fields)) ?? [];
   const tenantCustomFields = layoutFields.filter((f) => !f.isSystem);
-  const [viewValues, setViewValues] = useState<Record<string, unknown>>({});
-  const [activeTab, setActiveTab] = useState<ProfileTabKey>("profile");
 
   // Create/Edit form drawer (spec 013) — one shared drawer for both creating a member (spec
   // Assumptions/FR-018) and editing an existing one (spec 013 US2); `editingMemberId === null` means
@@ -490,7 +466,6 @@ export default function TeamSettingsClient({
   // Spec 013 US2 — pre-filled with the member's current values (never a blank form for an edit),
   // reusing the same shared form the create flow uses.
   function openEditForm(member: MemberRow) {
-    setViewTargetId(null);
     setEditingMemberId(member.id);
     setFormFullName(member.fullName);
     setFormEmail(member.email);
@@ -669,28 +644,6 @@ export default function TeamSettingsClient({
     toggleArchiveMutation.mutate(member);
   }
 
-  const viewValuesQuery = useQuery({
-    queryKey: ["member-custom-field-values", viewTargetId, subdomain],
-    queryFn: async () => {
-      const res = await fetch(
-        `${TENANT_API_BASE}/custom-field-values?formKey=member&entityId=${viewTargetId}&subdomain=${encodeURIComponent(subdomain)}`,
-        { credentials: "include" },
-      );
-      const json = (res.ok ? await res.json() : { data: {} }) as { data: Record<string, unknown> };
-      return json.data;
-    },
-    enabled: !!viewTargetId,
-  });
-
-  useEffect(() => {
-    setViewValues(viewValuesQuery.data ?? {});
-  }, [viewValuesQuery.data]);
-
-  function openProfile(memberId: string) {
-    setViewTargetId(memberId);
-    setActiveTab("profile");
-  }
-
   const saveMemberMutation = useMutation({
     mutationFn: async () => {
       const res = editingMemberId
@@ -747,8 +700,6 @@ export default function TeamSettingsClient({
   const descriptionLine = canViewAll
     ? "View and manage everyone in your organization."
     : "View and manage members of your department.";
-
-  const viewTarget = viewTargetId ? (members ?? []).find((m) => m.id === viewTargetId) ?? null : null;
 
   return (
     <main className="px-8 py-8">
@@ -873,14 +824,14 @@ export default function TeamSettingsClient({
                 <tr
                   key={member.id}
                   className="cursor-pointer border-t border-border hover:bg-slate-50"
-                  onClick={() => openProfile(member.id)}
+                  onClick={() => router.push(`/users/${member.id}`)}
                 >
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" aria-label={`Select ${member.fullName}`} />
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
-                      <MemberAvatar fullName={member.fullName} />
+                      <MemberAvatar fullName={member.fullName} avatarUrl={member.avatarUrl} />
                       <span className="text-sm text-primary">{member.fullName}</span>
                     </div>
                   </td>
@@ -964,93 +915,6 @@ export default function TeamSettingsClient({
             />
           </MemberFieldContext.Provider>
         </div>
-      </Drawer>
-
-      <Drawer open={!!viewTarget} onClose={() => setViewTargetId(null)} side="right" title="Member profile">
-        {viewTarget && (
-          <div>
-            <div className="flex items-center gap-3 border-b border-border pb-4">
-              <MemberAvatar fullName={viewTarget.fullName} />
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-bold text-primary">{viewTarget.fullName}</h3>
-                  {viewTarget.isArchived ? (
-                    <Badge variant="neutral">Archived</Badge>
-                  ) : (
-                    <Badge variant={viewTarget.accountStatus === "active" ? "success" : "warning"}>
-                      {viewTarget.accountStatus === "active" ? "Active" : "Invited"}
-                    </Badge>
-                  )}
-                </div>
-                <p className="text-sm text-slate-500">{viewTarget.roleName}</p>
-              </div>
-            </div>
-
-            <div className="flex gap-6 border-b border-border">
-              {PROFILE_TABS.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  className={`cursor-pointer border-b-2 py-2.5 text-sm font-medium ${
-                    activeTab === tab.key
-                      ? "border-cta text-cta"
-                      : "border-transparent text-slate-500 hover:text-primary"
-                  }`}
-                  onClick={() => setActiveTab(tab.key)}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {activeTab === "profile" && (
-              <div className="mt-2">
-                <ProfileFieldRow label="Full name" value={viewTarget.fullName} placeholder="" />
-                <ProfileFieldRow label="Email" value={viewTarget.email} placeholder="" />
-                <ProfileFieldRow label="Role" value={viewTarget.roleName} placeholder="" />
-                <ProfileFieldRow
-                  label="Department"
-                  value={viewTarget.departmentName}
-                  placeholder="No department assigned"
-                />
-                {tenantCustomFields.map((field) => {
-                  const value = viewValues[field.fieldKey];
-                  const display = Array.isArray(value) ? value.join(", ") : (value as string | number | undefined);
-                  return <ProfileFieldRow key={field.id} label={field.label} value={display} placeholder="Not set" />;
-                })}
-              </div>
-            )}
-
-            {activeTab === "activity" && (
-              <div className="mt-2">
-                <ProfileFieldRow label="Invited by" value={viewTarget.invitedByName} placeholder="Not recorded" />
-                <ProfileFieldRow
-                  label="Invited on"
-                  value={new Date(viewTarget.invitedAt).toLocaleDateString()}
-                  placeholder="Not recorded"
-                />
-              </div>
-            )}
-
-            {canManageMembers && (
-              <Button className="mt-6 w-full" onClick={() => openEditForm(viewTarget)}>
-                Edit member
-              </Button>
-            )}
-            {canManageMembers && viewTarget.id !== currentUserId && (
-              <Button
-                variant="outline"
-                className={`mt-2 w-full ${viewTarget.isArchived ? "" : "!text-red-600 !border-red-200"}`}
-                onClick={() => {
-                  handleToggleArchive(viewTarget);
-                  setViewTargetId(null);
-                }}
-              >
-                {viewTarget.isArchived ? "Un-archive member" : "Archive member"}
-              </Button>
-            )}
-          </div>
-        )}
       </Drawer>
     </main>
   );

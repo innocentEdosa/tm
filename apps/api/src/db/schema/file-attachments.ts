@@ -8,7 +8,9 @@ import { users } from "./users";
  * database-level FK — deliberately polymorphic, mirrors `custom_field_values.entity_id`
  * (research.md §3). `entityType`'s CHECK is extended by a future migration when a second entity type
  * is wired, mirroring `content_items.type`'s own extensible-enum convention. `course` (course image)
- * and `course_author` (author profile image) were added alongside the course-authoring wiring pass.
+ * and `course_author` (author profile image) were added alongside the course-authoring wiring pass;
+ * `user_avatar` (a tenant user's own profile picture, User Profile page) mirrors `course_author`'s
+ * exact upload/resolve pattern -- one current image per entity, replacing rather than accumulating.
  *
  * `kind` distinguishes a real uploaded file (`storageKey`/`contentType`/`sizeBytes` populated, `url`
  * null) from a plain external link (`url` populated, storage columns null) — a lesson resource can be
@@ -64,7 +66,7 @@ export const fileAttachments = pgTable(
       table.entityType,
       table.entityId,
     ),
-    check("file_attachments_entity_type_check", sql`${table.entityType} in ('content_item', 'course', 'course_author')`),
+    check("file_attachments_entity_type_check", sql`${table.entityType} in ('content_item', 'course', 'course_author', 'user_avatar')`),
     check("file_attachments_kind_check", sql`${table.kind} in ('file', 'link')`),
     check("file_attachments_status_check", sql`${table.status} in ('pending', 'ready')`),
     check(

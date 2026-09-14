@@ -67,6 +67,15 @@ export interface CourseEditorApi {
   supportsItemStatusToggle: boolean;
   supportsResourceLinks: boolean;
   supportsScormImport: boolean;
+  /** Whether the "Interactive" content type (click-to-reveal/matching/drag-and-drop/poll/
+   * knowledge-check/reflection blocks) is offered in the content-type picker — gates the picker entry
+   * only, not any separate build/publish step (native `interactive` content autosaves like any other
+   * type). `false` on the platform side: not platform-specific plumbing, just deferred, same reasoning
+   * as `supportsScormImport`/`supportsVideoUpload`. */
+  supportsInteractiveAuthoring: boolean;
+  /** Same as `supportsInteractiveAuthoring`, for the native "Scenario" (branching decision tree)
+   * content type. */
+  supportsScenarioAuthoring: boolean;
   /** Video Lesson Upload — `false` on the platform side for the same reason `supportsScormImport` is:
    * the underlying multipart/attachment plumbing isn't platform-specific, but wiring it onto
    * `platform_file_attachments`/`platform_course_content_items` too is deliberately deferred rather
@@ -204,6 +213,8 @@ export function tenantCourseEditorApi(subdomain: string): CourseEditorApi {
     supportsItemStatusToggle: true,
     supportsResourceLinks: true,
     supportsScormImport: true,
+    supportsInteractiveAuthoring: true,
+    supportsScenarioAuthoring: true,
     supportsVideoUpload: true,
     supportsMarketplaceUpdate: true,
     supportsFileManager: true,
@@ -495,6 +506,8 @@ export function platformCourseEditorApi(): CourseEditorApi {
     supportsItemStatusToggle: false,
     supportsResourceLinks: true,
     supportsScormImport: false,
+    supportsInteractiveAuthoring: false,
+    supportsScenarioAuthoring: false,
     supportsVideoUpload: false,
     supportsMarketplaceUpdate: false,
     supportsFileManager: false,
@@ -645,6 +658,8 @@ export function standaloneAssessmentEditorApi(subdomain: string): CourseEditorAp
     supportsItemStatusToggle: false,
     supportsResourceLinks: false,
     supportsScormImport: false,
+    supportsInteractiveAuthoring: false,
+    supportsScenarioAuthoring: false,
     supportsVideoUpload: false,
     supportsMarketplaceUpdate: false,
     supportsFileManager: false,

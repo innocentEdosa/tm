@@ -106,7 +106,10 @@ export interface AppShellProps {
    * `NavGroup` (expandable, e.g. "Settings" with Authentication/Forms children) as well as plain
    * links, rendered via the same `renderEntry` the main nav sections use. */
   footerEntries?: NavEntry[];
-  identity: { initial: string; primary: string; secondary?: string; avatarUrl?: string };
+  /** `profileHref` — when set, both the sidebar-footer and topbar identity blocks link there
+   * (e.g. the current user's own fullscreen User Profile page). Omitted keeps the blocks static,
+   * same as before this field existed. */
+  identity: { initial: string; primary: string; secondary?: string; avatarUrl?: string; profileHref?: string };
   /** The topbar row above the content area (search, notifications, signed-in identity). Fully
    * optional — every field has a sensible default, since global search has no real backend yet;
    * this only renders the chrome, ready to wire up later. */
@@ -293,15 +296,37 @@ export function AppShell({
             <span className="shell-nav-item-label">Log out</span>
           </button>
 
-          <div className="shell-profile">
-            <span className="shell-profile-avatar">{identity.initial}</span>
-            <span className="shell-profile-text">
-              <span className="shell-profile-primary">{identity.primary}</span>
-              {identity.secondary && (
-                <span className="shell-profile-secondary">{identity.secondary}</span>
-              )}
-            </span>
-          </div>
+          {(() => {
+            const avatar = (
+              <span className="shell-profile-avatar">
+                {identity.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary avatar URL, no next/image domain config for it
+                  <img src={identity.avatarUrl} alt="" className="h-full w-full rounded-full object-cover" />
+                ) : (
+                  identity.initial
+                )}
+              </span>
+            );
+            const text = (
+              <span className="shell-profile-text">
+                <span className="shell-profile-primary">{identity.primary}</span>
+                {identity.secondary && (
+                  <span className="shell-profile-secondary">{identity.secondary}</span>
+                )}
+              </span>
+            );
+            return identity.profileHref ? (
+              <Link href={identity.profileHref} className="shell-profile">
+                {avatar}
+                {text}
+              </Link>
+            ) : (
+              <div className="shell-profile">
+                {avatar}
+                {text}
+              </div>
+            );
+          })()}
         </div>
       </aside>
 
@@ -337,20 +362,35 @@ export function AppShell({
           <div className="shell-topbar-actions">
             {topbar?.notificationsSlot}
 
-            <div className="shell-topbar-profile">
-              <span className="shell-topbar-avatar">
-                {identity.avatarUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- arbitrary avatar URL, no next/image domain config for it
-                  <img src={identity.avatarUrl} alt="" className="h-full w-full object-cover" />
-                ) : (
-                  identity.initial
-                )}
-              </span>
-              <span className="shell-topbar-profile-text">
-                <span className="shell-topbar-profile-name">{identity.primary}</span>
-                {identity.secondary && <span className="shell-topbar-profile-handle">{identity.secondary}</span>}
-              </span>
-            </div>
+            {(() => {
+              const avatar = (
+                <span className="shell-topbar-avatar">
+                  {identity.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- arbitrary avatar URL, no next/image domain config for it
+                    <img src={identity.avatarUrl} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    identity.initial
+                  )}
+                </span>
+              );
+              const text = (
+                <span className="shell-topbar-profile-text">
+                  <span className="shell-topbar-profile-name">{identity.primary}</span>
+                  {identity.secondary && <span className="shell-topbar-profile-handle">{identity.secondary}</span>}
+                </span>
+              );
+              return identity.profileHref ? (
+                <Link href={identity.profileHref} className="shell-topbar-profile">
+                  {avatar}
+                  {text}
+                </Link>
+              ) : (
+                <div className="shell-topbar-profile">
+                  {avatar}
+                  {text}
+                </div>
+              );
+            })()}
           </div>
         </header>
 

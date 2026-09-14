@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { resolveTenantBySubdomain } from "../tenant-routing/resolve-tenant";
 import { hashPassword, verifyPassword, DUMMY_PASSWORD_HASH } from "../platform-auth/password";
 import { generateSessionToken, hashSessionToken, sessionExpiryFromNow } from "../platform-auth/session";
@@ -7,6 +7,8 @@ import { parseCookie, serializeTenantUserCookie, TENANT_USER_COOKIE_NAME } from 
 import { requireTenantUserSession } from "./require-tenant-user-session";
 import { sendPasswordResetEmail } from "./mailer";
 import { resolveEffectivePermissions } from "../permissions/effective-permissions";
+import { fileAttachments } from "../db/schema/file-attachments";
+import * as storage from "../storage/storage";
 
 type UserRoleRow = {
   user_role_id: string;
@@ -144,8 +146,8 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
       // request.user.tenantId by this point — never query fastify.pg.pool directly here, which has
       // no app.tenant_id set and would be blocked by RLS (0 rows, not an error).
       const [account] = (
-        await request.tenantDb.execute<{ email: string }>(
-          sql`SELECT email FROM users WHERE id = ${request.user!.id}`,
+        await request.tenantDb.execute<{ email: string; full_name: string }>(
+          sql`SELECT email, full_name FROM users WHERE id = ${request.user!.id}`,
         )
       ).rows;
 
@@ -194,11 +196,31 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
         )
       ).rows;
 
+      // Same "newest ready attachment for this entity" resolution the User Profile page's own
+      // `GET /tenant/team/:userId` uses — the header shell (sidebar + topbar identity) shows
+      // whatever picture the profile page itself would show, never a stale/absent one.
+      const [avatarAttachment] = await request.tenantDb
+        .select({ kind: fileAttachments.kind, storageKey: fileAttachments.storageKey, url: fileAttachments.url })
+        .from(fileAttachments)
+        .where(and(eq(fileAttachments.entityType, "user_avatar"), eq(fileAttachments.entityId, request.user!.id), eq(fileAttachments.status, "ready")))
+        .orderBy(desc(fileAttachments.createdAt))
+        .limit(1);
+      let avatarUrl: string | null = null;
+      if (avatarAttachment) {
+        if (avatarAttachment.kind === "link" && avatarAttachment.url) {
+          avatarUrl = avatarAttachment.url;
+        } else if (avatarAttachment.kind === "file" && avatarAttachment.storageKey && storage.isStorageConfigured()) {
+          avatarUrl = await storage.createPresignedDownloadUrl(avatarAttachment.storageKey);
+        }
+      }
+
       return {
         success: true,
         data: {
           id: request.user!.id,
           email: account.email,
+          fullName: account.full_name,
+          avatarUrl,
           mustChangePassword: request.mustChangePassword,
           roleName: roleEntries[0]?.roleName ?? null,
           permissions: resolveEffectivePermissions(roleEntries),

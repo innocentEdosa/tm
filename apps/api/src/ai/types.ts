@@ -26,6 +26,21 @@ export interface ToolContext {
    * from tool input. Optional only so a hand-built `ToolContext` in a test/future non-conversation
    * caller (a tool with no conversation concept at all) isn't forced to invent one. */
   conversationId?: string;
+  /** AI Video-Lesson Generation — set only by `course-generation-routes.ts`, read only by
+   * `generate_course_structure`'s own `execute()` (`ai/tools/courses.ts`), which forwards it to
+   * `CourseService.generateCourseStructure`'s `opts.videoMode`. Never part of any tool's
+   * `inputSchema` — this is a route-level orchestration choice (which format the admin picked in
+   * the wizard), not something the LLM decides or can influence, same "server-derived, never from
+   * tool input" contract every other `ToolContext` field already follows. Every other tool leaves
+   * this `undefined`. */
+  videoMode?: boolean;
+  /** AI Interactive-Course Generation — same shape/rationale as `videoMode` above, set only by
+   * `course-generation-routes.ts`, read only by `generate_course_structure`'s own `execute()`.
+   * Mutually exclusive with `videoMode` (enforced by the route, not here). */
+  interactiveMode?: boolean;
+  /** AI Scenario-Based Course Generation — same shape/rationale as `videoMode`/`interactiveMode`
+   * above. Mutually exclusive with both (enforced by the route, not here). */
+  scenarioMode?: boolean;
 }
 
 export type ToolScope = "tenant" | "platform";

@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Card, Button } from "@tm/ui";
+import { Card } from "@tm/ui";
 import { type ContentItemTarget, type ContentItemType, type ContentItem } from "@/lib/course-api-types";
-import { useAutoSaveContentItem, AutoSaveIndicator } from "./use-autosave-content-item";
-import { LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
+import { useAutoSaveContentItem } from "./use-autosave-content-item";
+import { FormCloseButton, LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
 
 /** Shared shell for the `test` and `assignment` placeholder-shell types — Lesson Details
  * (title/description) and Lesson Resources; no extra payload fields for Lesson Content (spec
@@ -30,21 +30,29 @@ export default function TestAssignmentForm({
 }) {
   const [title, setTitle] = useState(editingItem?.title ?? "");
   const [description, setDescription] = useState(editingItem?.description ?? "");
-  const { status, savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+  const { savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
   const label = type === "test" ? "test" : "assignment";
 
+  const [titleTouched, setTitleTouched] = useState(false);
+  const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
+
   function save(next: { title: string; description: string }) {
+    if (!next.title.trim()) return; // don't save while invalid — surfaced as titleError once touched
     scheduleSave({ type, title: next.title, description: next.description || undefined, payload: {} });
   }
 
   return (
-    <Card>
+    <Card className="relative">
+      <FormCloseButton onClose={onClose} />
+
       <LessonDetailsSection
         title={title}
         onTitleChange={(value) => {
           setTitle(value);
           save({ title: value, description });
         }}
+        onTitleBlur={() => setTitleTouched(true)}
+        titleError={titleError}
         description={description}
         onDescriptionChange={(value) => {
           setDescription(value);
@@ -58,13 +66,6 @@ export default function TestAssignmentForm({
       </p>
 
       <LessonResourcesSection contentItemId={savedItemId} />
-
-      <div className="mt-10 flex items-center gap-3">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Done
-        </Button>
-        <AutoSaveIndicator status={status} />
-      </div>
     </Card>
   );
 }

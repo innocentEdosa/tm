@@ -131,7 +131,7 @@ export const contentItems = pgTable(
     index("content_items_business_objective_id_idx").on(table.businessObjectiveId),
     check(
       "content_items_type_check",
-      sql`${table.type} in ('video', 'article', 'live_class', 'test', 'assignment', 'external_import')`,
+      sql`${table.type} in ('video', 'article', 'live_class', 'test', 'assignment', 'external_import', 'interactive', 'scenario')`,
     ),
     check("content_items_status_check", sql`${table.status} in ('draft', 'published', 'archived')`),
   ],

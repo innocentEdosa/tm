@@ -12,11 +12,14 @@ import { z } from "zod";
  * top-level `inputSchema` — tried this for `create_course_lesson` (Course AI hardening phase) and
  * OpenAI's function-calling `parameters` validator rejects it outright: "schema must have type
  * 'object' and not have 'oneOf'/'anyOf'/'allOf'/'enum'/'const'/'not' at the top level" (confirmed
- * against the real API, not a guess). A union nested inside a top-level object's `properties` may
- * still be fine — only the tool's own outermost schema hit this wall — but that's untested; the
- * cross-field validation this codebase actually needs so far is handled by a flat object plus
- * `.superRefine()` instead (see `ai/tools/courses.ts`'s `createCourseLessonInput`), which every
- * provider accepts since the JSON Schema it produces is just an ordinary object schema.
+ * against the real API, not a guess). A union NESTED inside a top-level object's `properties` is
+ * fine, though — confirmed working for `generate_course_structure`'s own `interactiveBlocks` field
+ * (AI Interactive-Course Generation, `ai/tools/courses.ts`'s `interactiveBlock`), a
+ * `z.discriminatedUnion` several levels deep inside the tool's real top-level object schema, not the
+ * schema root itself. The cross-field validation a *top-level* schema needs is still handled by a
+ * flat object plus `.superRefine()` instead (see `createCourseLessonInput`), which every provider
+ * accepts since the JSON Schema it produces is just an ordinary object schema — that guidance is
+ * about the outermost schema only, not every union anywhere in a tool's input.
  */
 export function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
   const def = schema._def;
@@ -53,6 +56,13 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
   }
   if (schema instanceof z.ZodRecord) {
     return { type: "object", additionalProperties: zodToJsonSchema(def.valueType), ...description };
+  }
+  if (schema instanceof z.ZodDiscriminatedUnion) {
+    // Nested only — see this file's own doc comment on why a discriminated union can never be a
+    // tool's own top-level `inputSchema`. `def.options` is the plain array of member schemas Zod's
+    // discriminated union stores internally (not `def.optionsMap`, which is keyed by discriminator
+    // value for its own runtime parsing and isn't what a JSON-Schema consumer needs).
+    return { oneOf: (def.options as z.ZodTypeAny[]).map((option) => zodToJsonSchema(option)), ...description };
   }
   if (schema instanceof z.ZodUnknown || schema instanceof z.ZodAny) {
     return { ...description };

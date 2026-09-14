@@ -322,7 +322,13 @@ export default async function DashboardLayout({ children }: { children: React.Re
       appName={tenantName}
       navSections={navSections}
       footerEntries={footerEntries}
-      identity={{ initial: session.email.charAt(0).toUpperCase(), primary: session.email, secondary: session.roleName ?? undefined }}
+      identity={{
+        initial: session.fullName.charAt(0).toUpperCase(),
+        primary: session.fullName,
+        secondary: session.roleName ?? undefined,
+        avatarUrl: session.avatarUrl ?? undefined,
+        profileHref: `/users/${session.id}`,
+      }}
       topbar={{ notificationsSlot: <NotificationBell subdomain={subdomain} userId={session.id} /> }}
       logoutHref={`${API_BASE}/logout?subdomain=${encodeURIComponent(subdomain)}`}
       afterLogoutHref="/tenant"

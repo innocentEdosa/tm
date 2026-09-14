@@ -1253,6 +1253,41 @@
       "when": 1788086400098,
       "tag": "0178_lock_tna_response_approvers_comments_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1789236217779,
+      "tag": "0179_video_generation_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "7",
+      "when": 1789236217780,
+      "tag": "0180_rls_video_generation_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1789236217781,
+      "tag": "0181_lock_video_generation_jobs_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1789236217782,
+      "tag": "0182_add_interactive_scenario_content_types",
+      "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1789402172053,
+      "tag": "0183_add_user_avatar_entity_type",
+      "breakpoints": true
     }
   ]
 }

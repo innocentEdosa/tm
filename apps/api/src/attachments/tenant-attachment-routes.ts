@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
-import { requirePermission } from "../permissions/require-permission";
+import { requirePermission, userHasAnyPermission } from "../permissions/require-permission";
 import { contentItems } from "../db/schema/course-content";
 import { courses } from "../db/schema/courses";
 import { courseAuthors } from "../db/schema/course-authors";
@@ -398,16 +398,78 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
+  // POST /tenant/users/:userId/avatar — profile-picture upload, same pattern as course-author's
+  // image upload above (`entity_type: "user_avatar"`, single current image, prior one deleted
+  // first). Self-service only: a user uploads their own avatar, never someone else's, mirroring
+  // how the fullscreen User Profile page's Edit action itself is self-only.
+  fastify.post<{ Params: { userId: string }; Body: { fileName?: string; contentType?: string; sizeBytes?: number } }>(
+    "/tenant/users/:userId/avatar",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      if (!storage.isStorageConfigured()) {
+        return reply.code(503).send({ success: false, message: "Storage is not configured" });
+      }
+      const { userId } = request.params;
+      if (userId !== request.user!.id) {
+        return reply.code(403).send({ success: false, message: "You can only upload your own profile picture." });
+      }
+      const body = request.body ?? {};
+      if (!body.fileName?.trim() || !body.contentType?.trim() || body.sizeBytes === undefined || body.sizeBytes <= 0) {
+        return reply.code(400).send({ success: false, message: "fileName, contentType, and a positive sizeBytes are required" });
+      }
+
+      const validation = validateAgainstAllowlist("user_avatar", body.contentType, body.sizeBytes);
+      if (validation.error) {
+        return reply.code(422).send({ success: false, message: validation.error });
+      }
+
+      await deleteAllAttachmentsForEntity(request.tenantDb, "user_avatar", userId);
+
+      const attachmentId = randomUUID();
+      const tenantFolder = await resolveTenantStorageFolder(request.tenantDb, request.user!.tenantId);
+      const storageKey = `${tenantFolder}/user_avatar/${userId}/${attachmentId}/${body.fileName.trim()}`;
+
+      const [created] = await request.tenantDb
+        .insert(fileAttachments)
+        .values({
+          id: attachmentId,
+          tenantId: request.user!.tenantId,
+          entityType: "user_avatar",
+          entityId: userId,
+          kind: "file",
+          fileName: body.fileName.trim(),
+          contentType: body.contentType,
+          sizeBytes: body.sizeBytes,
+          storageKey,
+          status: "pending",
+          createdByUserId: request.user!.id,
+        })
+        .returning();
+
+      const uploadUrl = await storage.createPresignedUploadUrl(created.storageKey!, created.contentType!, created.sizeBytes!);
+      return reply.code(201).send({ success: true, data: { id: created.id, uploadUrl } });
+    },
+  );
+
   // POST /tenant/attachments/:attachmentId/confirm — spec FR-004, contracts §POST confirm. Only ever
   // applies to a `kind:"file"` row — a `kind:"link"` row is already `status:'ready'` from creation.
+  // `course.manage` gates every entity type except `user_avatar`, which is self-service (confirming
+  // your own just-uploaded profile picture needs no course-management permission at all).
   fastify.post<{ Params: { attachmentId: string } }>(
     "/tenant/attachments/:attachmentId/confirm",
-    { preHandler: [requireTenantUserSession(), requirePermission("course.manage")] },
+    { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { attachmentId } = request.params;
       const [existing] = await request.tenantDb.select().from(fileAttachments).where(eq(fileAttachments.id, attachmentId));
       if (!existing) {
         return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      if (existing.entityType === "user_avatar") {
+        if (existing.entityId !== request.user!.id) {
+          return reply.code(403).send({ success: false, message: "Forbidden" });
+        }
+      } else if (!(await userHasAnyPermission(request.tenantDb, request.user!.id, ["course.manage"]))) {
+        return reply.code(403).send({ success: false, message: "Forbidden" });
       }
       if (existing.kind !== "file" || !existing.storageKey) {
         return reply.code(422).send({ success: false, message: "Only file attachments can be confirmed" });

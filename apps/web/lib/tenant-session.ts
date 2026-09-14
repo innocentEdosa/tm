@@ -12,6 +12,8 @@ export type TenantSession =
       mustChangePassword: false;
       id: string;
       email: string;
+      fullName: string;
+      avatarUrl: string | null;
       roleName: string | null;
       permissions: string[];
       /** True whenever this user holds at least one `tna_assignments` row — via department
@@ -51,6 +53,8 @@ export const getTenantSession = cache(async (subdomain: string): Promise<TenantS
     data: {
       id: string;
       email: string;
+      fullName: string;
+      avatarUrl: string | null;
       mustChangePassword: boolean;
       roleName: string | null;
       permissions: string[];
@@ -66,6 +70,8 @@ export const getTenantSession = cache(async (subdomain: string): Promise<TenantS
     mustChangePassword: false,
     id: body.data.id,
     email: body.data.email,
+    fullName: body.data.fullName,
+    avatarUrl: body.data.avatarUrl,
     roleName: body.data.roleName,
     permissions: body.data.permissions,
     hasTnaAssignment: body.data.hasTnaAssignment,

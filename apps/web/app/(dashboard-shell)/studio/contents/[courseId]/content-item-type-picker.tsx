@@ -2,18 +2,36 @@
 
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { ClipboardList, FileText, ListChecks, Radio, Sparkles, UploadCloud, Video } from "lucide-react";
+import { ClipboardList, FileText, GitBranch, Headphones, Link2, ListChecks, Puzzle, Sparkles, Video } from "lucide-react";
 import { Button, Modal, Popover, PopoverMenuItem } from "@tm/ui";
 import type { ContentItemType } from "@/lib/course-api-types";
 
-/** Shared with `curriculum-tab.tsx` — a lesson row shows this icon instead of spelling out its type. */
+/** Shared with `curriculum-tab.tsx` — a lesson row shows this icon instead of spelling out its type.
+ * Deliberately colorless (inherits `currentColor`) — `PopoverMenuItem` wraps it in its own neutral
+ * gray circle, while `curriculum-tab.tsx`'s outline rows wrap it in a per-type colored badge via
+ * `TYPE_BADGE_COLOR` below instead, so the same icon reads correctly in both contexts. */
 export const TYPE_ICON: Record<ContentItemType, ReactNode> = {
   video: <Video className="h-4 w-4" />,
   article: <FileText className="h-4 w-4" />,
-  live_class: <Radio className="h-4 w-4" />,
+  live_class: <Headphones className="h-4 w-4" />,
   test: <ListChecks className="h-4 w-4" />,
   assignment: <ClipboardList className="h-4 w-4" />,
-  external_import: <UploadCloud className="h-4 w-4" />,
+  external_import: <Link2 className="h-4 w-4" />,
+  interactive: <Puzzle className="h-4 w-4" />,
+  scenario: <GitBranch className="h-4 w-4" />,
+};
+
+/** Per-type badge background/icon color — `curriculum-tab.tsx`'s outline rows only (the module/
+ * content-item type picker's own menu keeps `PopoverMenuItem`'s plain neutral icon circle). */
+export const TYPE_BADGE_COLOR: Record<ContentItemType, { bg: string; icon: string }> = {
+  video: { bg: "bg-blue-50", icon: "text-blue-600" },
+  article: { bg: "bg-violet-50", icon: "text-violet-600" },
+  live_class: { bg: "bg-emerald-50", icon: "text-emerald-600" },
+  test: { bg: "bg-indigo-50", icon: "text-indigo-600" },
+  assignment: { bg: "bg-amber-50", icon: "text-amber-600" },
+  external_import: { bg: "bg-emerald-50", icon: "text-emerald-600" },
+  interactive: { bg: "bg-purple-50", icon: "text-purple-600" },
+  scenario: { bg: "bg-teal-50", icon: "text-teal-600" },
 };
 
 /** Shared with the course player's curriculum sidebar. */
@@ -24,11 +42,18 @@ export const TYPE_LABEL: Record<ContentItemType, string> = {
   test: "Test",
   assignment: "Assignment",
   external_import: "External import",
+  interactive: "Interactive",
+  scenario: "Scenario",
 };
 
-/** All 6 content-item types (spec FR-009/FR-010) — no more, no fewer, matching spec 024's real
- * `content_items.type` CHECK exactly (data-model.md). */
-const TYPES: ContentItemType[] = ["video", "article", "live_class", "test", "assignment", "external_import"];
+/** The content-item types offered in the "Add Content" picker. Not the full `content_items.type`
+ * CHECK (spec 024's data-model.md) — `assignment` and `external_import` are deliberately left off
+ * this list (an admin can no longer start one from here), but both remain real, valid types
+ * elsewhere (`TYPE_ICON`/`TYPE_LABEL` above still cover them, since an already-existing lesson of
+ * either type still needs to render correctly in the curriculum list/edit form). `interactive`/
+ * `scenario` are appended conditionally (`supportsInteractiveAuthoring`/`supportsScenarioAuthoring`
+ * — `false` for platform-course authoring), not listed here directly. */
+const TYPES: ContentItemType[] = ["video", "article", "live_class", "test"];
 
 /**
  * The icon+label rows shared by every "add a lesson" entry point — the module-header "+ Add
@@ -41,11 +66,20 @@ export function ContentItemTypeMenuItems({
   close,
   onPick,
   onAiPick,
+  supportsInteractiveAuthoring = false,
+  supportsScenarioAuthoring = false,
 }: {
   close: () => void;
   onPick: (type: ContentItemType) => void;
   onAiPick: () => void;
+  supportsInteractiveAuthoring?: boolean;
+  supportsScenarioAuthoring?: boolean;
 }) {
+  const types = [
+    ...TYPES,
+    ...(supportsInteractiveAuthoring ? (["interactive"] as const) : []),
+    ...(supportsScenarioAuthoring ? (["scenario"] as const) : []),
+  ];
   return (
     <>
       <PopoverMenuItem
@@ -58,10 +92,11 @@ export function ContentItemTypeMenuItems({
           onAiPick();
         }}
       />
-      {TYPES.map((type) => (
+      {types.map((type) => (
         <PopoverMenuItem
           key={type}
           icon={TYPE_ICON[type]}
+          iconClassName={`${TYPE_BADGE_COLOR[type].bg} ${TYPE_BADGE_COLOR[type].icon}`}
           title={TYPE_LABEL[type]}
           onClick={() => {
             close();
@@ -98,18 +133,30 @@ export default function ContentItemTypePicker({
   open,
   onOpenChange,
   onPick,
+  supportsInteractiveAuthoring,
+  supportsScenarioAuthoring,
 }: {
   trigger: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPick: (type: ContentItemType) => void;
+  supportsInteractiveAuthoring?: boolean;
+  supportsScenarioAuthoring?: boolean;
 }) {
   const [aiModalOpen, setAiModalOpen] = useState(false);
 
   return (
     <>
       <Popover trigger={trigger} open={open} onOpenChange={onOpenChange} width={260} align="start">
-        {(close) => <ContentItemTypeMenuItems close={close} onPick={onPick} onAiPick={() => setAiModalOpen(true)} />}
+        {(close) => (
+          <ContentItemTypeMenuItems
+            close={close}
+            onPick={onPick}
+            onAiPick={() => setAiModalOpen(true)}
+            supportsInteractiveAuthoring={supportsInteractiveAuthoring}
+            supportsScenarioAuthoring={supportsScenarioAuthoring}
+          />
+        )}
       </Popover>
 
       <AiContentComingSoonModal open={aiModalOpen} onClose={() => setAiModalOpen(false)} />

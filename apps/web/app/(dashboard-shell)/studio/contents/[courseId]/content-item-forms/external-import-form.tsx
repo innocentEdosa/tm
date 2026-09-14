@@ -1,13 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, Input, Button } from "@tm/ui";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import { uploadFileToPresignedUrl } from "@/lib/course-editor-adapter";
+import { useOptionalSubdomain } from "@/lib/subdomain-context";
+import { fetchVideoGenerationJobs, retryVideoGenerationJob, type VideoGenerationJobStatus } from "@/lib/ai-video-generation";
 import { type ContentItemTarget, type ContentItem } from "@/lib/course-api-types";
-import { useAutoSaveContentItem, AutoSaveIndicator } from "./use-autosave-content-item";
-import { LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
+import { useAutoSaveContentItem } from "./use-autosave-content-item";
+import { FormCloseButton, LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
+
+const VIDEO_JOB_POLL_MS = 5000;
 
 type SubChoice = "url" | "scorm";
 
@@ -42,8 +46,75 @@ export default function ExternalImportForm({
 }) {
   const api = useCourseEditorApi();
   const queryClient = useQueryClient();
+  const subdomain = useOptionalSubdomain();
   const [subChoice, setSubChoice] = useState<SubChoice>("url");
-  const { status, savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+  const { savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+
+  // AI Video-Lesson Generation — a lesson created by the AI course wizard's video mode is an
+  // `external_import`/SCORM anchor with `payload.url` still literally `"pending"` even once its
+  // real render succeeds (SCORM import never touches the anchor's own payload — see
+  // `video-lesson-package-builder.ts`'s own doc comment) — so this can't be told apart from a
+  // genuinely-still-pending manual SCORM upload by payload shape alone. Checking for an associated
+  // `video_generation_jobs` row is what distinguishes "AI is/was rendering this" from "an admin
+  // started a manual SCORM upload and abandoned it," so a video lesson never shows the raw
+  // `url: "pending"` text field mid-render.
+  const isAiVideoAnchor = !!editingItem && editingItem.type === "external_import" && editingItem.payload?.sourceType === "scorm" && editingItem.payload?.url === "pending";
+  const [videoJobState, setVideoJobState] = useState<"checking" | "none" | VideoGenerationJobStatus>(isAiVideoAnchor ? "checking" : "none");
+  const [videoJobId, setVideoJobId] = useState<string | null>(null);
+  const [videoJobError, setVideoJobError] = useState<string | null>(null);
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAiVideoAnchor || !subdomain || !editingItem) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    async function poll() {
+      try {
+        const jobs = await fetchVideoGenerationJobs(subdomain!, editingItem!.id);
+        if (cancelled) return;
+        const latest = jobs[0];
+        if (!latest) {
+          setVideoJobState("none");
+          return;
+        }
+        setVideoJobId(latest.id);
+        setVideoJobError(latest.errorMessage);
+        setVideoJobState(latest.status);
+        if (latest.status === "pending") {
+          timer = setTimeout(poll, VIDEO_JOB_POLL_MS);
+        } else if (latest.status === "succeeded") {
+          await queryClient.invalidateQueries({ queryKey: ["course-curriculum", courseId, api.cacheScope] });
+        }
+      } catch {
+        // Fail open to the plain editor rather than getting stuck on a "checking…" state forever.
+        if (!cancelled) setVideoJobState("none");
+      }
+    }
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAiVideoAnchor, subdomain, editingItem?.id, videoRetryNonce]);
+
+  async function handleRetryVideoGeneration() {
+    if (!videoJobId || !subdomain) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retryVideoGenerationJob(subdomain, videoJobId);
+      setVideoJobState("checking");
+      setVideoRetryNonce((n) => n + 1);
+    } catch (err) {
+      setRetryError((err as Error).message);
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   // Plain URL sub-choice state
   const [title, setTitle] = useState(editingItem?.title ?? "");
@@ -56,7 +127,13 @@ export default function ExternalImportForm({
   const [progress, setProgress] = useState<number | null>(null);
   const [scormError, setScormError] = useState<string | null>(null);
 
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [urlTouched, setUrlTouched] = useState(false);
+  const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
+  const urlError = urlTouched && !url.trim() ? "URL is required" : undefined;
+
   function save(next: { title: string; description: string; url: string; sourceType: string }) {
+    if (!next.title.trim() || !next.url.trim()) return; // don't save while invalid — surfaced as titleError/urlError once touched
     scheduleSave({ type: "external_import", title: next.title, description: next.description || undefined, payload: { url: next.url, sourceType: next.sourceType } });
   }
 
@@ -87,8 +164,46 @@ export default function ExternalImportForm({
     }
   }
 
+  if (isAiVideoAnchor && videoJobState !== "none") {
+    return (
+      <Card className="relative">
+        <FormCloseButton onClose={onClose} />
+
+        {videoJobState === "checking" && <p className="text-sm text-secondary">Checking video generation status…</p>}
+
+        {videoJobState === "pending" && (
+          <div className="banner-info flex items-center gap-3">
+            <span className="btn-spinner shrink-0 text-sky-600" aria-hidden="true" />
+            <p>
+              <span className="font-semibold">Generating video</span> — this can take several minutes. Feel free to close this; check back shortly.
+            </p>
+          </div>
+        )}
+
+        {videoJobState === "succeeded" && <p className="banner-success">Video generated — this lesson is ready.</p>}
+
+        {videoJobState === "failed" && (
+          <>
+            <p className="banner-error">{videoJobError || "Video generation failed."}</p>
+            {retryError && <p className="banner-error">{retryError}</p>}
+            <p className="mt-2 text-sm text-secondary">
+              You can retry generation, or close this and delete the lesson to add a new video or SCORM lesson manually instead.
+            </p>
+            <div className="mt-3 flex gap-2">
+              <Button type="button" onClick={handleRetryVideoGeneration} isLoading={retrying} disabled={retrying}>
+                Retry generation
+              </Button>
+            </div>
+          </>
+        )}
+      </Card>
+    );
+  }
+
   return (
-    <Card>
+    <Card className="relative">
+      <FormCloseButton onClose={onClose} />
+
       {!editingItem && "moduleId" in target && api.supportsScormImport && (
         <div className="mb-3 flex gap-2">
           <Button type="button" variant={subChoice === "url" ? "primary" : "outline"} size="sm" onClick={() => setSubChoice("url")}>
@@ -108,6 +223,8 @@ export default function ExternalImportForm({
               setTitle(value);
               save({ title: value, description, url, sourceType });
             }}
+            onTitleBlur={() => setTitleTouched(true)}
+            titleError={titleError}
             description={description}
             onDescriptionChange={(value) => {
               setDescription(value);
@@ -125,6 +242,8 @@ export default function ExternalImportForm({
                 setUrl(e.target.value);
                 save({ title, description, url: e.target.value, sourceType });
               }}
+              onBlur={() => setUrlTouched(true)}
+              error={urlError}
               required
             />
             <Input
@@ -139,13 +258,6 @@ export default function ExternalImportForm({
           </div>
 
           <LessonResourcesSection contentItemId={savedItemId} />
-
-          <div className="mt-10 flex items-center gap-3">
-            <Button type="button" variant="outline" onClick={onClose}>
-              Done
-            </Button>
-            <AutoSaveIndicator status={status} />
-          </div>
         </>
       ) : (
         <div className="flex flex-col gap-3">
@@ -159,9 +271,6 @@ export default function ExternalImportForm({
               </div>
             </div>
           )}
-          <Button type="button" variant="outline" onClick={onClose}>
-            Done
-          </Button>
         </div>
       )}
     </Card>

@@ -1,4 +1,12 @@
-export type ContentItemType = "video" | "article" | "live_class" | "test" | "assignment" | "external_import";
+export type ContentItemType =
+  | "video"
+  | "article"
+  | "live_class"
+  | "test"
+  | "assignment"
+  | "external_import"
+  | "interactive"
+  | "scenario";
 
 /**
  * AI Lesson Content & Assessment Generation phase — a real, structured shape for `test`/`assignment`
@@ -273,7 +281,78 @@ export const CONTENT_ITEM_TYPES: ContentItemType[] = [
   "test",
   "assignment",
   "external_import",
+  "interactive",
+  "scenario",
 ];
+
+const INTERACTIVE_BLOCK_TYPES = ["reveal", "matching", "drag_drop", "poll", "knowledge_check", "reflection"];
+
+/** Structural validation only, same "draft-in-progress is valid" precedent as
+ * `validateAssessmentQuestions` above — interactive/scenario content autosaves on every keystroke
+ * (no separate "Publish" step, see `interactive-content-form.tsx`/`scenario-content-form.tsx`), so a
+ * block that's only half filled in while the admin is still typing must still save successfully.
+ * This checks each block has a known `type` and that any fields present are the right JS shape
+ * (string/array), never a minimum-count or "must be non-blank" rule — those are the AI tool's own
+ * Zod schema's job (`interactive-block-schema.ts`), enforced only on AI-generated content, not on
+ * every manual draft save. */
+function validateInteractiveBlocks(blocks: unknown): string | null {
+  if (!Array.isArray(blocks)) return "payload.blocks must be an array";
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i] as Record<string, unknown> | null;
+    const label = `Block ${i + 1}`;
+    if (!b || typeof b !== "object") return `${label}: must be an object`;
+    if (typeof b.type !== "string" || !INTERACTIVE_BLOCK_TYPES.includes(b.type)) {
+      return `${label}: type must be one of ${INTERACTIVE_BLOCK_TYPES.join(", ")}`;
+    }
+    for (const field of ["prompt", "content", "instructions", "question"] as const) {
+      if (b[field] !== undefined && typeof b[field] !== "string") return `${label}: ${field} must be a string`;
+    }
+    for (const field of ["pairs", "items", "options"] as const) {
+      if (b[field] !== undefined && !Array.isArray(b[field])) return `${label}: ${field} must be an array`;
+    }
+    if (b.correctOptionIndex !== undefined && typeof b.correctOptionIndex !== "number") {
+      return `${label}: correctOptionIndex must be a number`;
+    }
+  }
+  return null;
+}
+
+/** Structural validation only — see `validateInteractiveBlocks` above for why. Deliberately does NOT
+ * enforce the AI schema's cross-field rules (`scenario-schema.ts`'s `.superRefine()`: unique ids,
+ * resolvable `nextNodeId` references, exactly-one-"best"-option-per-node, `nodes.min(2)`) — a
+ * brand-new manually-authored scenario with 0 or 1 steps, or a step whose "leads to" option was
+ * just deleted, is a legitimate in-progress draft, not an error. */
+function validateScenarioPayload(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return "payload.scenario must be an object";
+  const s = value as Record<string, unknown>;
+  if (s.startNodeId !== undefined && typeof s.startNodeId !== "string") return "scenario.startNodeId must be a string";
+  if (s.passingScorePercent !== undefined && typeof s.passingScorePercent !== "number") return "scenario.passingScorePercent must be a number";
+  if (s.nodes === undefined) return null;
+  if (!Array.isArray(s.nodes)) return "scenario.nodes must be an array";
+  for (let i = 0; i < s.nodes.length; i++) {
+    const n = s.nodes[i] as Record<string, unknown> | null;
+    const nodeLabel = `Step ${i + 1}`;
+    if (!n || typeof n !== "object") return `${nodeLabel}: must be an object`;
+    if (n.id !== undefined && typeof n.id !== "string") return `${nodeLabel}: id must be a string`;
+    if (n.situation !== undefined && typeof n.situation !== "string") return `${nodeLabel}: situation must be a string`;
+    if (n.options === undefined) continue;
+    if (!Array.isArray(n.options)) return `${nodeLabel}: options must be an array`;
+    for (let j = 0; j < n.options.length; j++) {
+      const o = n.options[j] as Record<string, unknown> | null;
+      const optionLabel = `${nodeLabel}, choice ${j + 1}`;
+      if (!o || typeof o !== "object") return `${optionLabel}: must be an object`;
+      if (o.id !== undefined && typeof o.id !== "string") return `${optionLabel}: id must be a string`;
+      if (o.label !== undefined && typeof o.label !== "string") return `${optionLabel}: label must be a string`;
+      if (o.consequence !== undefined && typeof o.consequence !== "string") return `${optionLabel}: consequence must be a string`;
+      if (o.nextNodeId !== undefined && typeof o.nextNodeId !== "string") return `${optionLabel}: nextNodeId must be a string`;
+      if (o.outcomeTier !== undefined && o.outcomeTier !== "best" && o.outcomeTier !== "acceptable" && o.outcomeTier !== "poor") {
+        return `${optionLabel}: outcomeTier must be "best", "acceptable", or "poor"`;
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * data-model.md's per-type required-field table (research.md §3). Each type's payload shape is
@@ -346,6 +425,22 @@ export function validateContentItemPayload(
         return { error: "payload.sourceType is required for external_import content" };
       }
       return { error: null };
+    case "interactive": {
+      // `body` (prose) and `blocks` are both optional at any point in time — a brand-new interactive
+      // lesson autosaves from the moment it has a title, before any block has been added yet.
+      if (p.body !== undefined && typeof p.body !== "string") return { error: "payload.body must be a string" };
+      if (p.blocks !== undefined) {
+        const error = validateInteractiveBlocks(p.blocks);
+        if (error) return { error };
+      }
+      return { error: null };
+    }
+    case "scenario": {
+      if (p.body !== undefined && typeof p.body !== "string") return { error: "payload.body must be a string" };
+      const error = validateScenarioPayload(p.scenario);
+      if (error) return { error };
+      return { error: null };
+    }
     default:
       return { error: "Invalid type" };
   }

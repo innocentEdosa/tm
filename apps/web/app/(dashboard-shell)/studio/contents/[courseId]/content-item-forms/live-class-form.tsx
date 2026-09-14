@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Card, Input, Button } from "@tm/ui";
+import { Card, Input } from "@tm/ui";
 import { type ContentItemTarget, type ContentItem } from "@/lib/course-api-types";
-import { useAutoSaveContentItem, AutoSaveIndicator } from "./use-autosave-content-item";
-import { LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
+import { useAutoSaveContentItem } from "./use-autosave-content-item";
+import { FormCloseButton, LessonDetailsSection, LessonResourcesSection, SectionHeading } from "./lesson-form-sections";
 
 /** The `live_class` content-item form — Lesson Details (title/description), Lesson Content (a single
  * required scheduled-date field, matching `content-item-payload-validation.ts`'s `live_class`
@@ -27,20 +27,30 @@ export default function LiveClassForm({
   const [title, setTitle] = useState(editingItem?.title ?? "");
   const [description, setDescription] = useState(editingItem?.description ?? "");
   const [scheduledAt, setScheduledAt] = useState(editingItem?.payload.scheduledAt ?? "");
-  const { status, savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+  const { savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [scheduledAtTouched, setScheduledAtTouched] = useState(false);
+  const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
+  const scheduledAtError = scheduledAtTouched && !scheduledAt.trim() ? "Scheduled date/time is required" : undefined;
 
   function save(next: { title: string; description: string; scheduledAt: string }) {
+    if (!next.title.trim() || !next.scheduledAt.trim()) return; // don't save while invalid — surfaced as titleError/scheduledAtError once touched
     scheduleSave({ type: "live_class", title: next.title, description: next.description || undefined, payload: { scheduledAt: next.scheduledAt } });
   }
 
   return (
-    <Card>
+    <Card className="relative">
+      <FormCloseButton onClose={onClose} />
+
       <LessonDetailsSection
         title={title}
         onTitleChange={(value) => {
           setTitle(value);
           save({ title: value, description, scheduledAt });
         }}
+        onTitleBlur={() => setTitleTouched(true)}
+        titleError={titleError}
         description={description}
         onDescriptionChange={(value) => {
           setDescription(value);
@@ -57,17 +67,12 @@ export default function LiveClassForm({
           setScheduledAt(e.target.value);
           save({ title, description, scheduledAt: e.target.value });
         }}
+        onBlur={() => setScheduledAtTouched(true)}
+        error={scheduledAtError}
         required
       />
 
       <LessonResourcesSection contentItemId={savedItemId} />
-
-      <div className="mt-10 flex items-center gap-3">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Done
-        </Button>
-        <AutoSaveIndicator status={status} />
-      </div>
     </Card>
   );
 }

@@ -3,7 +3,19 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight as ChevronRightIcon, ChevronsDownUp, ChevronsUpDown, FileText, Folder, MoreHorizontal, Plus } from "lucide-react";
+import {
+  Archive,
+  ChevronRight as ChevronRightIcon,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ChevronUp,
+  FileText,
+  Folder,
+  FolderOpen,
+  GripVertical,
+  MoreHorizontal,
+  Plus,
+} from "lucide-react";
 import {
   DndContext,
   DragOverlay,
@@ -29,13 +41,15 @@ import {
   type ContentStatus,
 } from "@/lib/course-api-types";
 import { CONTENT_STATUS_LABEL, CONTENT_STATUS_DOT, CONTENT_STATUS_BADGE_VARIANT } from "@/lib/course-status-display";
-import ContentItemTypePicker, { AiContentComingSoonModal, ContentItemTypeMenuItems, TYPE_ICON } from "./content-item-type-picker";
+import ContentItemTypePicker, { AiContentComingSoonModal, ContentItemTypeMenuItems, TYPE_BADGE_COLOR, TYPE_ICON } from "./content-item-type-picker";
 import VideoForm from "./content-item-forms/video-form";
 import ArticleForm from "./content-item-forms/article-form";
 import LiveClassForm from "./content-item-forms/live-class-form";
 import TestAssignmentForm from "./content-item-forms/test-assignment-form";
 import QuizForm from "./content-item-forms/quiz-form";
 import ExternalImportForm from "./content-item-forms/external-import-form";
+import InteractiveContentForm from "./content-item-forms/interactive-content-form";
+import ScenarioContentForm from "./content-item-forms/scenario-content-form";
 
 const STATUS_LABEL = CONTENT_STATUS_LABEL;
 const STATUS_DOT = CONTENT_STATUS_DOT;
@@ -108,19 +122,25 @@ function SortableContentItem({
   onDelete: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
+  const color = TYPE_BADGE_COLOR[item.type];
   return (
     <li
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`surface-card mb-2 flex items-center justify-between rounded-lg! px-3! py-2! ${isDragging ? "opacity-40" : ""}`}
+      className={`surface-card mb-2 flex items-center justify-between gap-3 rounded-lg! px-3! py-2.5! ${isDragging ? "opacity-40" : ""}`}
     >
-      <div {...(readOnly ? {} : { ...attributes, ...listeners })} className={`flex items-center ${readOnly ? "" : "cursor-grab"}`}>
-        <span className="mr-2 flex shrink-0 items-center justify-center text-secondary" aria-hidden="true">
+      <div className="flex min-w-0 items-center gap-3">
+        {!readOnly && (
+          <span {...attributes} {...listeners} className="flex shrink-0 cursor-grab touch-none items-center justify-center text-muted" aria-hidden="true">
+            <GripVertical className="h-4 w-4" />
+          </span>
+        )}
+        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${color.bg} ${color.icon}`} aria-hidden="true">
           {TYPE_ICON[item.type]}
         </span>
-        {item.title}
+        <span className="truncate text-sm font-medium text-primary">{item.title}</span>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <StatusBadge status={item.status} />
         {!readOnly && (
           <Popover
@@ -183,7 +203,25 @@ function ContentItemEditForm({ courseId, target, item, onClose }: { courseId: st
   if (item.type === "live_class") return <LiveClassForm courseId={courseId} target={target} onClose={onClose} editingItem={item} />;
   if (item.type === "test") return <QuizForm courseId={courseId} target={target} onClose={onClose} editingItem={item} />;
   if (item.type === "assignment") return <TestAssignmentForm courseId={courseId} type={item.type} target={target} onClose={onClose} editingItem={item} />;
+  if (item.type === "interactive") return <InteractiveContentForm courseId={courseId} target={target} onClose={onClose} editingItem={item} />;
+  if (item.type === "scenario") return <ScenarioContentForm courseId={courseId} target={target} onClose={onClose} editingItem={item} />;
   return <ExternalImportForm courseId={courseId} target={target} onClose={onClose} editingItem={item} />;
+}
+
+/** The course-level "nothing here yet" state, shown before a single module or standalone lesson
+ * exists — an icon + short message rather than a plain line of text, matching this app's other empty
+ * states. Distinct from `ModuleDropZone` below, which is a functional drag-and-drop target shown once
+ * a module already exists but is itself empty, not this "the whole outline is empty" state. */
+function NoOutlineContentState() {
+  return (
+    <div className="flex flex-col items-center gap-3 py-16 text-center">
+      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-50 text-secondary">
+        <FolderOpen className="h-8 w-8" />
+      </div>
+      <p className="text-base font-semibold text-primary">No lessons yet</p>
+      <p className="max-w-xs text-sm text-muted">Use &ldquo;Add Content&rdquo; above to create your first module or lesson.</p>
+    </div>
+  );
 }
 
 /** A module's empty-content droppable landing zone — without it, there's nothing under the pointer
@@ -238,7 +276,7 @@ function ModuleContentItems({
   const target: ContentItemTarget = { moduleId };
 
   return (
-    <div className="ml-4 mt-2">
+    <div className="mt-3 ml-4 border-l-2 border-cta/20 pl-4">
       <SortableContext items={contentItems.map((c) => c.id)} strategy={verticalListSortingStrategy}>
         {contentItems.length === 0 && addingType === null && editingItem === null ? (
           <ModuleDropZone moduleId={moduleId} />
@@ -270,6 +308,12 @@ function ModuleContentItems({
       )}
       {!readOnly && addingType === "external_import" && (
         <ExternalImportForm key={addingSessionId} courseId={courseId} target={target} onClose={onContentFormClose} onCreated={onContentCreated} />
+      )}
+      {!readOnly && addingType === "interactive" && (
+        <InteractiveContentForm key={addingSessionId} courseId={courseId} target={target} onClose={onContentFormClose} onCreated={onContentCreated} />
+      )}
+      {!readOnly && addingType === "scenario" && (
+        <ScenarioContentForm key={addingSessionId} courseId={courseId} target={target} onClose={onContentFormClose} onCreated={onContentCreated} />
       )}
 
       {!readOnly && editingItem && <ContentItemEditForm key={editingItem.id} courseId={courseId} target={target} item={editingItem} onClose={onContentFormClose} />}
@@ -320,6 +364,7 @@ function SortableModule({
   onContentCreated: (id: string) => void;
   onContentFormClose: () => void;
 }) {
+  const api = useCourseEditorApi();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: moduleId });
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(title);
@@ -331,10 +376,10 @@ function SortableModule({
           unlayered CSS (globals.css has no `@layer components`), so per CSS cascade-layers rules it
           always beats a Tailwind utility layer class regardless of className order; a trailing-bang
           important modifier is Tailwind v4's answer to exactly this. */}
-      <Card className="rounded-lg! px-4! py-3!">
+      <Card className="rounded-lg! border-cta/20! bg-cta/5! px-4! py-3!">
         <div className="flex items-center justify-between">
           <div {...(readOnly || editingTitle ? {} : { ...attributes, ...listeners })} className={`flex items-center gap-2 ${readOnly || editingTitle ? "" : "cursor-grab"}`}>
-            <Folder className="h-4 w-4 shrink-0 text-secondary" />
+            <Folder className="h-4 w-4 shrink-0 text-cta" />
             {editingTitle ? (
               <Input
                 value={titleDraft}
@@ -363,8 +408,10 @@ function SortableModule({
                   onPickContentType(type);
                   setPickerOpen(false);
                 }}
+                supportsInteractiveAuthoring={api.supportsInteractiveAuthoring}
+                supportsScenarioAuthoring={api.supportsScenarioAuthoring}
                 trigger={
-                  <button type="button" className="flex cursor-pointer items-center gap-1 text-sm font-medium text-primary hover:underline">
+                  <button type="button" className="flex cursor-pointer items-center gap-1 text-sm font-medium text-cta hover:underline">
                     <Plus className="h-4 w-4" />
                     Add Content
                   </button>
@@ -425,7 +472,7 @@ function SortableModule({
               className="cursor-pointer rounded p-1 text-secondary hover:bg-slate-100"
               onClick={onToggleCollapse}
             >
-              {collapsed ? <ChevronRightIcon className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              {collapsed ? <ChevronRightIcon className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
             </button>
           </div>
         </div>
@@ -532,12 +579,16 @@ function LessonSubmenuItem({
   onToggle,
   onPick,
   onAiPick,
+  supportsInteractiveAuthoring,
+  supportsScenarioAuthoring,
   close,
 }: {
   active: boolean;
   onToggle: () => void;
   onPick: (type: ContentItemType) => void;
   onAiPick: () => void;
+  supportsInteractiveAuthoring: boolean;
+  supportsScenarioAuthoring: boolean;
   close: () => void;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -552,7 +603,7 @@ function LessonSubmenuItem({
 
   return (
     <div ref={rowRef}>
-      <PopoverMenuItem icon={<FileText className="h-4 w-4" />} title="Lesson" onClick={onToggle} />
+      <PopoverMenuItem icon={<FileText className="h-4 w-4" />} iconClassName="bg-blue-50 text-blue-600" title="Lesson" onClick={onToggle} />
       {active &&
         position &&
         createPortal(
@@ -561,7 +612,13 @@ function LessonSubmenuItem({
             style={{ top: position.top, left: position.left, width }}
             className="fixed z-50 divide-y divide-border overflow-hidden rounded-lg border border-border bg-white shadow-card-md"
           >
-            <ContentItemTypeMenuItems close={close} onPick={onPick} onAiPick={onAiPick} />
+            <ContentItemTypeMenuItems
+              close={close}
+              onPick={onPick}
+              onAiPick={onAiPick}
+              supportsInteractiveAuthoring={supportsInteractiveAuthoring}
+              supportsScenarioAuthoring={supportsScenarioAuthoring}
+            />
           </div>,
           document.body,
         )}
@@ -842,30 +899,47 @@ export default function CurriculumTab({ courseId, readOnly }: { courseId: string
   }
 
   return (
-    <div>
-      <div className="mb-4 flex items-start justify-between">
-        <div>
-          <h2 className="text-lg font-semibold text-primary">Course Outline</h2>
-          <p className="text-sm text-muted">Build your course content by creating modules and lessons.</p>
-        </div>
-        {!readOnly && (
-          <div className="flex items-center gap-2">
-            {modules.length > 0 && (
-              <button
-                type="button"
-                aria-label={allCollapsed ? "Expand all modules" : "Collapse all modules"}
-                title={allCollapsed ? "Expand all" : "Collapse all"}
-                onClick={toggleCollapseAll}
-                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border text-secondary hover:bg-slate-50 hover:text-primary"
+    <>
+      <Card className="p-6">
+        <div className="mb-4 flex items-start justify-between">
+          <div className="flex items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-secondary" aria-hidden="true">
+              <Archive className="h-4.5 w-4.5" />
+            </span>
+            <div>
+              <h2 className="text-lg font-semibold text-primary">Course Outline</h2>
+              <p className="text-sm text-muted">Build your course content by creating modules and lessons.</p>
+            </div>
+          </div>
+          {!readOnly && (
+            <div className="flex items-center gap-2">
+              {modules.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={allCollapsed ? "Expand all modules" : "Collapse all modules"}
+                  title={allCollapsed ? "Expand all" : "Collapse all"}
+                  onClick={toggleCollapseAll}
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border text-secondary hover:bg-slate-50 hover:text-primary"
+                >
+                  {allCollapsed ? <ChevronsUpDown className="h-4 w-4 rotate-45" /> : <ChevronsDownUp className="h-4 w-4 rotate-45" />}
+                </button>
+              )}
+              <Popover
+                width={220}
+                trigger={
+                  <Button size="sm">
+                    <Plus className="h-4 w-4" />
+                    Add Content
+                  </Button>
+                }
+                open={addMenuOpen}
+                onOpenChange={closeAddMenu}
               >
-                {allCollapsed ? <ChevronsUpDown className="h-4 w-4 rotate-45" /> : <ChevronsDownUp className="h-4 w-4 rotate-45" />}
-              </button>
-            )}
-            <Popover width={220} trigger={<Button size="sm">Add Content</Button>} open={addMenuOpen} onOpenChange={closeAddMenu}>
               {(close) => (
                 <>
                   <PopoverMenuItem
                     icon={<Folder className="h-4 w-4" />}
+                    iconClassName="bg-cta/10 text-cta"
                     title="Module"
                     onClick={() => {
                       close();
@@ -886,6 +960,8 @@ export default function CurriculumTab({ courseId, readOnly }: { courseId: string
                         setAiModalOpen(true);
                         setAddMenuStep("root");
                       }}
+                      supportsInteractiveAuthoring={api.supportsInteractiveAuthoring}
+                      supportsScenarioAuthoring={api.supportsScenarioAuthoring}
                     />
                   )}
                 </>
@@ -896,7 +972,7 @@ export default function CurriculumTab({ courseId, readOnly }: { courseId: string
       </div>
 
       {visibleOutline.length === 0 && standaloneLessonForm.addingType === null && standaloneLessonForm.editingItem === null ? (
-        <p className="text-sm text-muted">No modules or lessons yet — use &ldquo;Add Content&rdquo; to create one.</p>
+        <NoOutlineContentState />
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={() => setDraggingId(null)}>
           <SortableContext items={visibleOutline.map((entry) => entry.id)} strategy={verticalListSortingStrategy}>
@@ -948,19 +1024,22 @@ export default function CurriculumTab({ courseId, readOnly }: { courseId: string
 
           <DragOverlay dropAnimation={{ duration: 200, easing: "cubic-bezier(0.18, 0.67, 0.6, 1.22)" }}>
             {draggingModule && (
-              <div className="surface-card cursor-grabbing rounded-lg! px-4! py-3! shadow-card-lg">
+              <div className="surface-card cursor-grabbing rounded-lg! border-cta/20! bg-cta/5! px-4! py-3! shadow-card-lg">
                 <div className="flex items-center gap-2">
-                  <Folder className="h-4 w-4 shrink-0 text-secondary" />
+                  <Folder className="h-4 w-4 shrink-0 text-cta" />
                   <p className="font-semibold">{draggingModule.title}</p>
                 </div>
               </div>
             )}
             {draggingItem && (
-              <div className="surface-card flex cursor-grabbing items-center rounded-lg! px-3! py-2! shadow-card-lg">
-                <span className="mr-2 flex shrink-0 items-center justify-center text-secondary" aria-hidden="true">
+              <div className="surface-card flex cursor-grabbing items-center gap-3 rounded-lg! px-3! py-2.5! shadow-card-lg">
+                <span
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${TYPE_BADGE_COLOR[draggingItem.type].bg} ${TYPE_BADGE_COLOR[draggingItem.type].icon}`}
+                  aria-hidden="true"
+                >
                   {TYPE_ICON[draggingItem.type]}
                 </span>
-                {draggingItem.title}
+                <span className="truncate text-sm font-medium text-primary">{draggingItem.title}</span>
               </div>
             )}
           </DragOverlay>
@@ -992,10 +1071,17 @@ export default function CurriculumTab({ courseId, readOnly }: { courseId: string
       {!readOnly && standaloneLessonForm.addingType === "external_import" && (
         <ExternalImportForm key={standaloneLessonForm.addingSessionId} courseId={courseId} target={{ courseId }} onClose={closeLessonForm} onCreated={handleLessonCreated} />
       )}
+      {!readOnly && standaloneLessonForm.addingType === "interactive" && (
+        <InteractiveContentForm key={standaloneLessonForm.addingSessionId} courseId={courseId} target={{ courseId }} onClose={closeLessonForm} onCreated={handleLessonCreated} />
+      )}
+      {!readOnly && standaloneLessonForm.addingType === "scenario" && (
+        <ScenarioContentForm key={standaloneLessonForm.addingSessionId} courseId={courseId} target={{ courseId }} onClose={closeLessonForm} onCreated={handleLessonCreated} />
+      )}
 
       {!readOnly && standaloneLessonForm.editingItem && (
         <ContentItemEditForm key={standaloneLessonForm.editingItem.id} courseId={courseId} target={{ courseId }} item={standaloneLessonForm.editingItem} onClose={closeLessonForm} />
       )}
+    </Card>
 
       <ModuleFormModal
         open={moduleModalOpen}
@@ -1054,6 +1140,6 @@ export default function CurriculumTab({ courseId, readOnly }: { courseId: string
           </Button>
         </div>
       </Modal>
-    </div>
+    </>
   );
 }

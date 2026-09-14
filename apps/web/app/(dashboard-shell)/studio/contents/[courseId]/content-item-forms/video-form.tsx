@@ -1,15 +1,17 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Film, Monitor, Play, RotateCw, Upload, Video as VideoIcon, X } from "lucide-react";
-import { Card, Input, Button, Modal } from "@tm/ui";
+import { ChevronLeft, Circle, Film, Monitor, Play, RotateCw, Square, Upload, Video as VideoIcon, X } from "lucide-react";
+import { Card, Input, Button } from "@tm/ui";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import { uploadVideoFile, UploadCancelledError } from "@/lib/video-upload";
+import { useScreenRecording } from "@/lib/screen-recording";
+import { useVideoRecording } from "@/lib/video-recording";
 import { formatFileSize } from "@/lib/file-format";
 import { type ContentItemTarget, type ContentItem } from "@/lib/course-api-types";
-import { useAutoSaveContentItem, AutoSaveIndicator } from "./use-autosave-content-item";
-import { LessonDetailsSection, LessonResourcesSection, SectionHeading, FileDropzone } from "./lesson-form-sections";
+import { useAutoSaveContentItem } from "./use-autosave-content-item";
+import { FormCloseButton, LessonDetailsSection, LessonResourcesSection, SectionHeading, FileDropzone } from "./lesson-form-sections";
 
 type VideoMethod = "url" | "upload" | "record-video" | "record-screen";
 type UploadState = "idle" | "uploading" | "uploaded" | "error";
@@ -30,12 +32,40 @@ function VideoMethodCard({ icon, label, onClick }: { icon: React.ReactNode; labe
   );
 }
 
+/** A live, muted self-preview of the in-progress screen recording — `srcObject` can only be set
+ * imperatively (no React prop for it), so this needs its own small ref-bound component. */
+function LiveStreamPreview({ stream }: { stream: MediaStream }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream;
+  }, [stream]);
+  return <video ref={videoRef} autoPlay muted playsInline className="w-full rounded-lg bg-black" />;
+}
+
+/** Playback preview of the just-finished recording, before the admin decides to use or discard it —
+ * the object URL is revoked on unmount/file change so it doesn't leak. */
+function RecordedFilePreview({ file }: { file: File }) {
+  const url = useMemo(() => URL.createObjectURL(file), [file]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  return <video src={url} controls className="w-full rounded-lg bg-black" />;
+}
+
+function formatElapsed(totalSeconds: number): string {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
 /** The `video` content-item form — first asks how the video should be added (matching the design's
- * method picker), then supports two real methods: a video URL (autosaves through the normal
- * create-then-update flow, like every other content type) and uploading a file (large-file-aware:
- * `uploadVideoFile` transparently picks single-PUT vs. multipart based on size). "Record a
- * video"/"Record your screen" still have no real media-capture backing this app doesn't have, so they
- * keep showing "coming soon".
+ * method picker), then supports four real methods: a video URL (autosaves through the normal
+ * create-then-update flow, like every other content type), uploading a file (large-file-aware:
+ * `uploadVideoFile` transparently picks single-PUT vs. multipart based on size), recording the screen
+ * (`useScreenRecording`, `@/lib/screen-recording.ts`), and recording the webcam (`useVideoRecording`,
+ * `@/lib/video-recording.ts`) — both browser-native `getDisplayMedia`/`getUserMedia` +
+ * `MediaRecorder`, no backend involved, sharing one lifecycle (`useMediaRecorderCapture`,
+ * `@/lib/media-recorder-hook.ts`). A finished recording is just a `File`, so it hands off directly
+ * into the same upload method/pipeline as a manually-picked file once the admin confirms it (see the
+ * `method === "record-screen"`/`"record-video"` branches below).
  *
  * The upload method deliberately doesn't reuse `useAutoSaveContentItem` — that hook creates the
  * content item lazily, the first time its payload happens to validate on a debounced keystroke, which
@@ -59,21 +89,27 @@ export default function VideoForm({
   const api = useCourseEditorApi();
   const queryClient = useQueryClient();
   const [method, setMethod] = useState<VideoMethod | null>(editingItem ? (editingItem.payload.videoAttachmentId ? "upload" : "url") : null);
-  const [comingSoonOpen, setComingSoonOpen] = useState(false);
+  const screenRecording = useScreenRecording();
+  const videoRecording = useVideoRecording();
   const [title, setTitle] = useState(editingItem?.title ?? "");
   const [description, setDescription] = useState(editingItem?.description ?? "");
 
   // ---- "Use a video URL" method state (unchanged from before file upload existed) ----
   const [url, setUrl] = useState(editingItem?.payload.url ?? "");
-  const { status, savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+  const { savedItemId, scheduleSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
+
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [urlTouched, setUrlTouched] = useState(false);
+  const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
+  const urlError = urlTouched && !url.trim() ? "Video URL is required" : undefined;
 
   function saveUrl(next: { title: string; description: string; url: string }) {
+    if (!next.title.trim() || !next.url.trim()) return; // don't save while invalid — surfaced as titleError/urlError once touched
     scheduleSave({ type: "video", title: next.title, description: next.description || undefined, payload: { url: next.url } });
   }
 
   // ---- "Upload a file" method state ----
   const [uploadContentItemId, setUploadContentItemId] = useState<string | null>(editingItem?.id ?? null);
-  const [uploadSaveStatus, setUploadSaveStatus] = useState<"idle" | "saving" | "saved">(editingItem ? "saved" : "idle");
   const [videoAttachmentId, setVideoAttachmentId] = useState<string | null>(editingItem?.payload.videoAttachmentId ?? null);
   const [pickedFile, setPickedFile] = useState<File | null>(null);
   const [uploadState, setUploadState] = useState<UploadState>(editingItem?.payload.videoAttachmentId ? "uploaded" : "idle");
@@ -100,16 +136,10 @@ export default function VideoForm({
   }
 
   function scheduleDetailsSave(nextTitle: string, nextDescription: string) {
-    if (!uploadContentItemId) return; // nothing to save until the anchor row exists (created on file pick)
+    if (!uploadContentItemId || !nextTitle.trim()) return; // nothing to save until the anchor row exists, or while title is blank
     if (detailsDebounceRef.current) clearTimeout(detailsDebounceRef.current);
-    setUploadSaveStatus("saving");
-    detailsDebounceRef.current = setTimeout(async () => {
-      try {
-        await api.updateContentItem(uploadContentItemId, { title: nextTitle, description: nextDescription || null });
-        setUploadSaveStatus("saved");
-      } catch {
-        setUploadSaveStatus("idle");
-      }
+    detailsDebounceRef.current = setTimeout(() => {
+      api.updateContentItem(uploadContentItemId, { title: nextTitle, description: nextDescription || null }).catch(() => {});
     }, 600);
   }
 
@@ -122,7 +152,6 @@ export default function VideoForm({
       payload: { uploadPending: true },
     });
     setUploadContentItemId(created.id);
-    setUploadSaveStatus("saved");
     onCreated?.(created.id);
     return created.id;
   }
@@ -169,50 +198,47 @@ export default function VideoForm({
     if (pickedFile) handleFileSelected(pickedFile);
   }
 
+  // Each method card below is only ever rendered when it's actually available (see the method-picker
+  // screen), so by the time this is called the method is guaranteed usable — no "coming soon"
+  // fallback needed here anymore.
   function pickMethod(next: VideoMethod) {
-    if (next === "url") {
-      setMethod(next);
-      return;
-    }
-    if (next === "upload" && api.supportsVideoUpload) {
-      setMethod(next);
-      return;
-    }
-    setComingSoonOpen(true);
+    setMethod(next);
   }
 
   if (method === null) {
     return (
-      <Card>
-        <SectionHeading first>How would you like to add this video?</SectionHeading>
+      <Card className="relative">
+        <FormCloseButton onClose={onClose} />
+
+        <LessonDetailsSection
+          title={title}
+          onTitleChange={setTitle}
+          onTitleBlur={() => setTitleTouched(true)}
+          titleError={titleError}
+          description={description}
+          onDescriptionChange={setDescription}
+        />
+
+        <SectionHeading>How would you like to add this video?</SectionHeading>
         <div className="grid grid-cols-2 gap-3">
           <VideoMethodCard icon={<Play className="h-6 w-6" />} label="Use a video URL" onClick={() => pickMethod("url")} />
-          <VideoMethodCard icon={<Upload className="h-6 w-6" />} label="Upload a file" onClick={() => pickMethod("upload")} />
-          <VideoMethodCard icon={<VideoIcon className="h-6 w-6" />} label="Record a video" onClick={() => pickMethod("record-video")} />
-          <VideoMethodCard icon={<Monitor className="h-6 w-6" />} label="Record your screen" onClick={() => pickMethod("record-screen")} />
+          {api.supportsVideoUpload && <VideoMethodCard icon={<Upload className="h-6 w-6" />} label="Upload a file" onClick={() => pickMethod("upload")} />}
+          {api.supportsVideoUpload && videoRecording.state !== "unsupported" && (
+            <VideoMethodCard icon={<VideoIcon className="h-6 w-6" />} label="Record a video" onClick={() => pickMethod("record-video")} />
+          )}
+          {api.supportsVideoUpload && screenRecording.state !== "unsupported" && (
+            <VideoMethodCard icon={<Monitor className="h-6 w-6" />} label="Record your screen" onClick={() => pickMethod("record-screen")} />
+          )}
         </div>
-
-        <div className="mt-6 flex items-center gap-3">
-          <Button type="button" variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-        </div>
-
-        <Modal open={comingSoonOpen} onClose={() => setComingSoonOpen(false)} title="Coming soon">
-          <p className="text-sm text-secondary">This way of adding a video isn&apos;t available yet. For now, use a video URL{api.supportsVideoUpload ? " or upload a file" : ""}.</p>
-          <div className="mt-4 flex justify-end">
-            <Button variant="secondary" onClick={() => setComingSoonOpen(false)}>
-              Got it
-            </Button>
-          </div>
-        </Modal>
       </Card>
     );
   }
 
   if (method === "upload") {
     return (
-      <Card>
+      <Card className="relative">
+        <FormCloseButton onClose={onClose} />
+
         {!editingItem && (
           <button type="button" onClick={() => setMethod(null)} className="mb-3 flex cursor-pointer items-center gap-1 text-sm text-secondary hover:text-primary">
             <ChevronLeft className="h-4 w-4" />
@@ -226,6 +252,8 @@ export default function VideoForm({
             setTitle(value);
             scheduleDetailsSave(value, description);
           }}
+          onTitleBlur={() => setTitleTouched(true)}
+          titleError={titleError}
           description={description}
           onDescriptionChange={(value) => {
             setDescription(value);
@@ -235,7 +263,7 @@ export default function VideoForm({
 
         <SectionHeading>Lesson Content</SectionHeading>
         <div className="flex flex-col gap-3">
-          {uploadState === "idle" && <FileDropzone onFileSelected={handleFileSelected} disabled={false} accept={VIDEO_ACCEPT} hint={VIDEO_HINT} />}
+          {uploadState === "idle" && <FileDropzone onFileSelected={handleFileSelected} disabled={false} accept={VIDEO_ACCEPT} hint={VIDEO_HINT} autoOpen />}
 
           {uploadState === "uploading" && pickedFile && (
             <div className="surface-card flex flex-col gap-2 rounded-lg! p-4!">
@@ -295,19 +323,202 @@ export default function VideoForm({
         </div>
 
         <LessonResourcesSection contentItemId={uploadContentItemId} excludeAttachmentId={videoAttachmentId} />
+      </Card>
+    );
+  }
 
-        <div className="mt-10 flex items-center gap-3">
-          <Button type="button" variant="outline" onClick={onClose}>
-            Done
-          </Button>
-          <AutoSaveIndicator status={uploadSaveStatus} />
-        </div>
+  if (method === "record-screen") {
+    return (
+      <Card className="relative">
+        <FormCloseButton onClose={onClose} />
+
+        {!editingItem && (
+          <button type="button" onClick={() => setMethod(null)} className="mb-3 flex cursor-pointer items-center gap-1 text-sm text-secondary hover:text-primary">
+            <ChevronLeft className="h-4 w-4" />
+            Back
+          </button>
+        )}
+
+        <LessonDetailsSection
+          title={title}
+          onTitleChange={(value) => {
+            setTitle(value);
+            scheduleDetailsSave(value, description);
+          }}
+          onTitleBlur={() => setTitleTouched(true)}
+          titleError={titleError}
+          description={description}
+          onDescriptionChange={(value) => {
+            setDescription(value);
+            scheduleDetailsSave(title, value);
+          }}
+        />
+
+        <SectionHeading>Lesson Content</SectionHeading>
+
+        {screenRecording.state === "idle" && (
+          <div className="flex flex-col items-center gap-3 rounded-lg bg-slate-50 px-4 py-10 text-center">
+            <Monitor className="h-8 w-8 text-secondary" />
+            <p className="max-w-sm text-sm text-secondary">
+              You&apos;ll be asked to choose a screen, window, or tab to share, then for microphone access to narrate.
+            </p>
+            <Button type="button" onClick={() => screenRecording.start()}>
+              Start recording
+            </Button>
+          </div>
+        )}
+
+        {screenRecording.state === "requesting" && <p className="text-sm text-secondary">Waiting for screen/microphone permission…</p>}
+
+        {screenRecording.state === "recording" && (
+          <div className="flex flex-col gap-3">
+            {screenRecording.previewStream && <LiveStreamPreview stream={screenRecording.previewStream} />}
+            <div className="flex items-center gap-2 text-sm font-medium text-primary">
+              <Circle className="h-3 w-3 fill-red-500 text-red-500" />
+              Recording — {formatElapsed(screenRecording.elapsedSeconds)}
+            </div>
+            <Button type="button" variant="outline" onClick={screenRecording.stop} className="w-fit">
+              <Square className="h-3.5 w-3.5" />
+              Stop recording
+            </Button>
+          </div>
+        )}
+
+        {screenRecording.state === "stopped" && screenRecording.recordedFile && (
+          <div className="flex flex-col gap-3">
+            {screenRecording.warning && <p className="banner-info">Recorded without microphone audio — narration wasn&apos;t captured.</p>}
+            <RecordedFilePreview file={screenRecording.recordedFile} />
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                onClick={() => {
+                  const file = screenRecording.recordedFile!;
+                  setMethod("upload");
+                  handleFileSelected(file);
+                }}
+              >
+                Use this recording
+              </Button>
+              <Button type="button" variant="outline" onClick={screenRecording.reset}>
+                Discard and record again
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {screenRecording.state === "unsupported" && (
+          <p className="text-sm text-secondary">Screen recording isn&apos;t supported in this browser — try Chrome, Edge, or Firefox, or use a video URL/upload a file instead.</p>
+        )}
+
+        {screenRecording.state === "error" && (
+          <div className="flex flex-col gap-2">
+            <p className="banner-error">{screenRecording.error}</p>
+            <Button type="button" variant="outline" onClick={screenRecording.reset} className="w-fit">
+              Try again
+            </Button>
+          </div>
+        )}
+      </Card>
+    );
+  }
+
+  if (method === "record-video") {
+    return (
+      <Card className="relative">
+        <FormCloseButton onClose={onClose} />
+
+        {!editingItem && (
+          <button type="button" onClick={() => setMethod(null)} className="mb-3 flex cursor-pointer items-center gap-1 text-sm text-secondary hover:text-primary">
+            <ChevronLeft className="h-4 w-4" />
+            Back
+          </button>
+        )}
+
+        <LessonDetailsSection
+          title={title}
+          onTitleChange={(value) => {
+            setTitle(value);
+            scheduleDetailsSave(value, description);
+          }}
+          onTitleBlur={() => setTitleTouched(true)}
+          titleError={titleError}
+          description={description}
+          onDescriptionChange={(value) => {
+            setDescription(value);
+            scheduleDetailsSave(title, value);
+          }}
+        />
+
+        <SectionHeading>Lesson Content</SectionHeading>
+
+        {videoRecording.state === "idle" && (
+          <div className="flex flex-col items-center gap-3 rounded-lg bg-slate-50 px-4 py-10 text-center">
+            <VideoIcon className="h-8 w-8 text-secondary" />
+            <p className="max-w-sm text-sm text-secondary">You&apos;ll be asked for camera and microphone access to record.</p>
+            <Button type="button" onClick={() => videoRecording.start()}>
+              Start recording
+            </Button>
+          </div>
+        )}
+
+        {videoRecording.state === "requesting" && <p className="text-sm text-secondary">Waiting for camera/microphone permission…</p>}
+
+        {videoRecording.state === "recording" && (
+          <div className="flex flex-col gap-3">
+            {videoRecording.previewStream && <LiveStreamPreview stream={videoRecording.previewStream} />}
+            <div className="flex items-center gap-2 text-sm font-medium text-primary">
+              <Circle className="h-3 w-3 fill-red-500 text-red-500" />
+              Recording — {formatElapsed(videoRecording.elapsedSeconds)}
+            </div>
+            <Button type="button" variant="outline" onClick={videoRecording.stop} className="w-fit">
+              <Square className="h-3.5 w-3.5" />
+              Stop recording
+            </Button>
+          </div>
+        )}
+
+        {videoRecording.state === "stopped" && videoRecording.recordedFile && (
+          <div className="flex flex-col gap-3">
+            {videoRecording.warning && <p className="banner-info">Recorded without microphone audio — narration wasn&apos;t captured.</p>}
+            <RecordedFilePreview file={videoRecording.recordedFile} />
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                onClick={() => {
+                  const file = videoRecording.recordedFile!;
+                  setMethod("upload");
+                  handleFileSelected(file);
+                }}
+              >
+                Use this recording
+              </Button>
+              <Button type="button" variant="outline" onClick={videoRecording.reset}>
+                Discard and record again
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {videoRecording.state === "unsupported" && (
+          <p className="text-sm text-secondary">Video recording isn&apos;t supported in this browser — try Chrome, Edge, or Firefox, or use a video URL/upload a file instead.</p>
+        )}
+
+        {videoRecording.state === "error" && (
+          <div className="flex flex-col gap-2">
+            <p className="banner-error">{videoRecording.error}</p>
+            <Button type="button" variant="outline" onClick={videoRecording.reset} className="w-fit">
+              Try again
+            </Button>
+          </div>
+        )}
       </Card>
     );
   }
 
   return (
-    <Card>
+    <Card className="relative">
+      <FormCloseButton onClose={onClose} />
+
       <button type="button" onClick={() => setMethod(null)} className="mb-3 flex cursor-pointer items-center gap-1 text-sm text-secondary hover:text-primary">
         <ChevronLeft className="h-4 w-4" />
         Back
@@ -319,6 +530,8 @@ export default function VideoForm({
           setTitle(value);
           saveUrl({ title: value, description, url });
         }}
+        onTitleBlur={() => setTitleTouched(true)}
+        titleError={titleError}
         description={description}
         onDescriptionChange={(value) => {
           setDescription(value);
@@ -335,17 +548,12 @@ export default function VideoForm({
           setUrl(e.target.value);
           saveUrl({ title, description, url: e.target.value });
         }}
+        onBlur={() => setUrlTouched(true)}
+        error={urlError}
         required
       />
 
       <LessonResourcesSection contentItemId={savedItemId} />
-
-      <div className="mt-10 flex items-center gap-3">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Done
-        </Button>
-        <AutoSaveIndicator status={status} />
-      </div>
     </Card>
   );
 }

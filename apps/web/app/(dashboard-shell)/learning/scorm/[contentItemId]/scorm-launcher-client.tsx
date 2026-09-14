@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { PageHeader, Card } from "@tm/ui";
 import { createScormApi, type LaunchData } from "@/lib/scorm-rte-api";
+import { useSubdomain } from "@/lib/subdomain-context";
 
 const API_BASE = "/tenant-api/tenant";
 
@@ -18,8 +19,12 @@ type ScormLaunchData = LaunchData & {
   navigation: { position: number; packageStatus: string; scos: { contentItemId: string; title: string; position: number; status: string }[] };
 };
 
-async function fetchLaunchData(contentItemId: string): Promise<ScormLaunchData> {
-  const res = await fetch(`${API_BASE}/content-items/${contentItemId}/scorm/launch`, { credentials: "include" });
+// `/tenant-api/*` needs `subdomain` as an explicit query param to resolve who's logged in
+// (`tenant-user-context.ts`'s own `onRequest` hook) — every other API call in this app goes through a
+// helper that already appends it (`tenant-api-client.ts`'s `tenantFetch`); these SCORM runtime calls
+// talk to the proxy directly instead, so each one has to append it itself.
+async function fetchLaunchData(contentItemId: string, subdomain: string): Promise<ScormLaunchData> {
+  const res = await fetch(`${API_BASE}/content-items/${contentItemId}/scorm/launch?subdomain=${encodeURIComponent(subdomain)}`, { credentials: "include" });
   if (!res.ok) throw new Error(res.status === 404 ? "This package hasn't been imported yet." : "Unable to load this SCORM package.");
   const body = await res.json();
   return body.data;
@@ -33,18 +38,19 @@ async function fetchLaunchData(contentItemId: string): Promise<ScormLaunchData> 
  * FR-013).
  */
 export default function ScormLauncherClient({ contentItemId }: { contentItemId: string }) {
+  const subdomain = useSubdomain();
   const { data: launchData, error } = useQuery({
-    queryKey: ["scorm-launch", contentItemId],
-    queryFn: () => fetchLaunchData(contentItemId),
+    queryKey: ["scorm-launch", contentItemId, subdomain],
+    queryFn: () => fetchLaunchData(contentItemId, subdomain),
   });
 
   useEffect(() => {
     if (!launchData) return;
-    window.API = createScormApi(launchData, contentItemId);
+    window.API = createScormApi(launchData, contentItemId, subdomain);
     return () => {
       delete window.API;
     };
-  }, [launchData, contentItemId]);
+  }, [launchData, contentItemId, subdomain]);
 
   if (error) {
     return (
@@ -82,7 +88,7 @@ export default function ScormLauncherClient({ contentItemId }: { contentItemId: 
       ) : null}
       <iframe
         title="SCORM content"
-        src={launchData.entryPointUrl}
+        src={`${launchData.entryPointUrl}?subdomain=${encodeURIComponent(subdomain)}`}
         className="h-[75vh] w-full border-0"
       />
     </main>

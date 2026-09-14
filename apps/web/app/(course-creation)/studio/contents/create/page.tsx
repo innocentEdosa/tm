@@ -15,11 +15,10 @@ export default async function CreateCoursePage() {
   const subdomain = headerList.get("x-tenant-subdomain") ?? "";
   const session = await getTenantSession(subdomain);
   const permissions = session.authenticated && !session.mustChangePassword ? session.permissions : [];
-  const currentUserEmail = session.authenticated && !session.mustChangePassword ? session.email : "";
 
   if (!permissions.includes("course.manage")) {
     redirect("/studio/contents");
   }
 
-  return <CreateCourseClient subdomain={subdomain} currentUserEmail={currentUserEmail} />;
+  return <CreateCourseClient subdomain={subdomain} />;
 }

@@ -64,8 +64,13 @@ const READ_ONLY_ELEMENTS = new Set(["cmi.core.student_id", "cmi.core.student_nam
  * synchronously available before the SCO's first call); `LMSGetValue`/`LMSSetValue` are pure in-memory
  * operations with zero network calls; only `LMSCommit`/`LMSFinish` reach the network, via a synchronous
  * XHR (research.md §6) since SCORM's calling convention has no notion of async.
+ *
+ * `subdomain` is required on the commit XHR's own URL — `/tenant-api/*` needs it as an explicit query
+ * param to resolve `request.user` (`tenant-user-context.ts`'s own `onRequest` hook); this function has
+ * no React context to read it from itself, so callers (`scorm-embed.tsx`/`scorm-launcher-client.tsx`)
+ * pass whatever `useSubdomain()` gives them.
  */
-export function createScormApi(launchData: LaunchData, contentItemId: string): ScormApi {
+export function createScormApi(launchData: LaunchData, contentItemId: string, subdomain: string): ScormApi {
   let state: RteState = "not_initialized";
   let lastError: ScormErrorCode = SCORM_ERROR_CODES.NO_ERROR;
 
@@ -91,7 +96,7 @@ export function createScormApi(launchData: LaunchData, contentItemId: string): S
 
   function commit(): boolean {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/tenant-api/tenant/content-items/${contentItemId}/scorm/cmi`, false);
+    xhr.open("PUT", `/tenant-api/tenant/content-items/${contentItemId}/scorm/cmi?subdomain=${encodeURIComponent(subdomain)}`, false);
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.withCredentials = true;
     try {
@@ -130,6 +135,17 @@ export function createScormApi(launchData: LaunchData, contentItemId: string): S
     const match = element.match(/^cmi\.interactions\.(\d+)\.(.+)$/);
     if (!match) return null;
     return { index: Number(match[1]), field: match[2] };
+  }
+
+  /** `cmi.interactions.n.correct_responses.m.pattern` — SCORM 1.2's own nested-array sub-element for
+   * an interaction's answer key (research/AI Scenario-Based Course Generation: `correct_responses` is
+   * plain text only, the id of whichever option was the scenario's "best" choice at that step, not a
+   * response-matching wildcard pattern). Stored as a sparse array of strings, one per pattern index —
+   * every other `cmi.interactions.n.*` sub-field this file already implements is a single scalar, so
+   * this is the one genuinely nested SCORM 1.2 element the RTE needs to parse. */
+  function correctResponsesPatternIndex(field: string): number | null {
+    const match = field.match(/^correct_responses\.(\d+)\.pattern$/);
+    return match ? Number(match[1]) : null;
   }
 
   function getValue(element: string): string | null {
@@ -209,8 +225,12 @@ export function createScormApi(launchData: LaunchData, contentItemId: string): S
           return row.result ?? "";
         case "latency":
           return row.latency ?? "";
-        default:
-          return null;
+        default: {
+          const patternIndex = correctResponsesPatternIndex(interaction.field);
+          if (patternIndex === null) return null;
+          const patterns = Array.isArray(row.correctResponses) ? (row.correctResponses as (string | null)[]) : [];
+          return patterns[patternIndex] ?? "";
+        }
       }
     }
 
@@ -312,8 +332,15 @@ export function createScormApi(launchData: LaunchData, contentItemId: string): S
         case "latency":
           row.latency = value;
           return true;
-        default:
-          return false;
+        default: {
+          const patternIndex = correctResponsesPatternIndex(interaction.field);
+          if (patternIndex === null) return false;
+          const patterns = Array.isArray(row.correctResponses) ? [...(row.correctResponses as (string | null)[])] : [];
+          while (patterns.length <= patternIndex) patterns.push(null);
+          patterns[patternIndex] = value;
+          row.correctResponses = patterns;
+          return true;
+        }
       }
     }
 

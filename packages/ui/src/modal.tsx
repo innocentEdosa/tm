@@ -18,9 +18,23 @@ export interface ModalProps {
    * Omitted (the default) for a modal with no "previous step" to go back to. */
   onBack?: () => void;
   children: React.ReactNode;
+  /** Rendered directly after the header, before the (optionally scrolling) body — e.g. a step
+   * indicator for a multi-step wizard. Always pinned alongside the header, never part of
+   * `scrollableBody`'s scrolling region: putting a step indicator inside `children` and making it
+   * `position: sticky` there is fragile (the scroll container's own padding means underlying content
+   * can flash above/behind it for a frame right at the sticky boundary) — a real structural slot
+   * outside the scrolling subtree has no such seam. */
+  subHeader?: React.ReactNode;
   /** `"md"` (default) is the original fixed `max-w-md` panel. `"lg"` widens it to `max-w-3xl` for
    * content that needs more horizontal room, e.g. a multi-column option grid. */
   size?: "md" | "lg";
+  /** When true, the panel takes a fixed height and only `children` scroll within it — the header
+   * (title/back/close) stays pinned, mirroring `Drawer`'s existing `.drawer-panel > .modal-header`
+   * pattern. Opt-in and off by default: most modals are short enough that the default "whole panel
+   * scrolls as one block" behavior never matters, and changing it for every existing `Modal` consumer
+   * would force a fixed height even on short content. Use this only for tall, multi-section content
+   * like a multi-step wizard. */
+  scrollableBody?: boolean;
 }
 
 /**
@@ -29,7 +43,7 @@ export interface ModalProps {
  * inside a single screen. Styled to the existing locked design system (`.surface-card`/`.btn`
  * classes), not a new visual language.
  */
-export function Modal({ open, onClose, title, titleIcon, onBack, children, size = "md" }: ModalProps) {
+export function Modal({ open, onClose, title, titleIcon, onBack, children, size = "md", scrollableBody = false, subHeader }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     function handleKeyDown(event: KeyboardEvent) {
@@ -44,7 +58,7 @@ export function Modal({ open, onClose, title, titleIcon, onBack, children, size 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div
-        className={`surface-card modal-panel ${size === "lg" ? "modal-panel-lg" : ""}`}
+        className={`surface-card modal-panel ${size === "lg" ? "modal-panel-lg" : ""} ${scrollableBody ? "modal-panel-scrollable" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -71,7 +85,8 @@ export function Modal({ open, onClose, title, titleIcon, onBack, children, size 
             <X className="h-4 w-4" />
           </button>
         </div>
-        {children}
+        {subHeader && <div className="modal-subheader">{subHeader}</div>}
+        {scrollableBody ? <div className="modal-body-scroll">{children}</div> : children}
       </div>
     </div>
   );

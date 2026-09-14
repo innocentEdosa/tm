@@ -5,6 +5,8 @@ import type { ToolContext } from "../types";
 import { CourseService, DELIVERY_MODES, DURATION_UNITS, GENERATION_LIMITS, validateGenerationPlan } from "../../courses/course-service";
 import { validateAssessmentQuestions } from "../../course-content/content-item-payload-validation";
 import { assessmentQuestionInput } from "./assessment-schema";
+import { interactiveBlock } from "../../scorm/interactive-block-schema";
+import { scenario } from "../../scorm/scenario-schema";
 
 /**
  * AI Foundation Phase 3 — the Courses domain, the second AI vertical slice after Forms. Every tool
@@ -571,6 +573,12 @@ registerTool({
  * language adapted, not reinvented) rather than the one-line `description`-as-body behavior this
  * schema used to have.
  */
+/**
+ * AI Interactive-Course Generation — six hands-on element shapes a lesson's own `interactiveBlocks`
+ * can mix and match. Shape lives in `scorm/interactive-block-schema.ts`, shared with the native
+ * `interactive` content type's manual authoring form and learner-facing player so every entry point
+ * agrees on one schema.
+ */
 const generateLessonInput = z.object({
   title: z.string().max(150).describe("The lesson's title."),
   description: z.string().max(500).optional().describe("One or two sentences summarizing what this lesson covers — shown as the lesson's own short blurb wherever the app lists lessons. Ground this in the module/course topic — never invent specific facts, statistics, or claims."),
@@ -580,6 +588,18 @@ const generateLessonInput = z.object({
     .max(3000)
     .describe(
       "REQUIRED — the lesson's COMPLETE article content for a learner to actually read, never a placeholder, a one-line summary, or a restatement of the title/description. Write real educational content: what this lesson covers, the key concepts explained in context, a concrete example or two, and a brief summary/key takeaways — as natural sections within this one piece of writing (there are no separate fields for them). Ground every claim in the course/module topic and the user's request — never fabricate specific facts, statistics, case studies, or sources that weren't stated or clearly implied. Format as simple HTML using ONLY these tags: <p>, <h3>, <ul>, <ol>, <li>, <strong>, <em>, <blockquote> — no <script>, no attributes, no other tags; this is rendered directly to learners and edited in a rich-text editor that only supports this tag set. Aim for roughly 150-400 words per lesson — genuinely useful, not exhaustive — and write more concisely per lesson (while still real and complete) on a course with many lessons, so every lesson still gets real content within one response.",
+    ),
+  interactiveBlocks: z
+    .array(interactiveBlock)
+    .max(6)
+    .optional()
+    .describe(
+      "Only populate when this request's own instructions say the course is interactive — 3-6 varied blocks per lesson (mix of reveal/matching/drag_drop/poll/knowledge_check/reflection types), each directly grounded in this lesson's own content, never generic filler. Omit entirely for a normal (non-interactive) course.",
+    ),
+  scenario: scenario
+    .optional()
+    .describe(
+      "Only populate when this request's own instructions say the course is scenario-based — a real branching decision tree grounded in this lesson's own content (2-7 nodes, 2-3 options each). Build REAL branching: different choices should lead toward meaningfully different subsequent situations or distinct endings, not everything converging back to one path immediately. Every node needs exactly one clearly-best option. Omit entirely for a non-scenario-based course.",
     ),
 });
 
@@ -645,7 +665,7 @@ registerTool({
     return lines.join("\n");
   },
   async execute(ctx: ToolContext, input) {
-    const result = await CourseService.generateCourseStructure(ctx, input);
+    const result = await CourseService.generateCourseStructure(ctx, input, { videoMode: ctx.videoMode, interactiveMode: ctx.interactiveMode, scenarioMode: ctx.scenarioMode });
     if (!result.ok) throw new Error(result.error.message);
     return result.data;
   },

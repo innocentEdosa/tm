@@ -18,6 +18,8 @@ import { randomUUID } from "node:crypto";
 import type { ImageCandidate } from "../images/image-provider";
 import { revertToDraftIfPublished } from "./revert-course-to-draft";
 import { buildPositionCase } from "../db/batch-update-positions";
+import type { InteractiveBlock } from "../scorm/interactive-block-schema";
+import type { Scenario } from "../scorm/scenario-schema";
 
 /**
  * The application-service boundary for the tenant-scoped side of Course Management (AI Foundation
@@ -180,6 +182,14 @@ export interface GenerateLessonInput {
    * this service-layer type doesn't hard-fail a caller that predates this field. When absent,
    * `generateCourseStructure` falls back to the old placeholder behavior — see its own doc comment. */
   articleBody?: string | null;
+  /** AI Interactive-Course Generation — only ever populated when the request was generated in
+   * interactive mode (`opts.interactiveMode`); see `interactiveBlock` in `ai/tools/courses.ts` for
+   * the real schema this structurally mirrors. */
+  interactiveBlocks?: InteractiveBlock[];
+  /** AI Scenario-Based Course Generation — only ever populated when the request was generated in
+   * scenario mode (`opts.scenarioMode`); see `scenario` in `ai/tools/courses.ts` for the real schema
+   * this structurally mirrors. */
+  scenario?: Scenario;
 }
 
 export interface GenerateModuleInput {
@@ -1069,7 +1079,11 @@ export const CourseService = {
    * with a real induced-failure integration test — see `ai-foundation-course-generation.test.ts`'s
    * "a raw SAVEPOINT rolls back everything written inside it..." case.
    */
-  async generateCourseStructure(ctx: CourseServiceContext, plan: GenerateCourseStructureInput): Promise<CourseServiceResult<{ course: Awaited<ReturnType<typeof toResponseRows>>[number]; modules: { id: string; title: string; lessons: { id: string; title: string }[] }[] }>> {
+  async generateCourseStructure(
+    ctx: CourseServiceContext,
+    plan: GenerateCourseStructureInput,
+    opts?: { videoMode?: boolean; interactiveMode?: boolean; scenarioMode?: boolean },
+  ): Promise<CourseServiceResult<{ course: Awaited<ReturnType<typeof toResponseRows>>[number]; modules: { id: string; title: string; lessons: { id: string; title: string }[] }[] }>> {
     const courseValidation = validateCreateCourseInput({
       title: plan.title,
       category: plan.category,
@@ -1146,20 +1160,78 @@ export const CourseService = {
             lessonInput.articleBody?.trim() ||
             lessonInput.description?.trim() ||
             `Content for "${lessonInput.title!.trim()}" has not been written yet.`;
+          // AI Video-Lesson Generation — when video mode is requested (a route-level orchestration
+          // choice, never something the LLM decides — see `opts` above), this lesson's own
+          // AI-written `articleBody` isn't persisted as its content; instead it becomes the video
+          // script `video-generation-routes.ts`'s background job renders, and the content item is
+          // created as a SCORM anchor placeholder — mirroring the exact same `{ url: "pending" }`
+          // shape a manual SCORM upload's own anchor row uses (`external-import-form.tsx`) — so the
+          // route can kick off one video-generation job per lesson right after this method returns.
+          //
+          // AI Interactive-Course/Scenario-Based Course Generation — native content types, no SCORM
+          // packaging: the lesson is inserted directly with its AI-generated blocks/branching tree as
+          // plain jsonb payload (`content-item-payload-validation.ts`'s `interactive`/`scenario`
+          // cases), the same "just insert it" shape `article` already used. A scenario lesson has
+          // nothing coherent to save without a real branching tree, so a missing `scenario` here
+          // throws — caught by this method's own `catch` below, rolling back the whole generation
+          // rather than leaving a broken lesson behind. `interactiveBlocks` degrades gracefully to an
+          // empty array instead, matching the pre-migration SCORM path's own behavior.
+          if (opts?.scenarioMode && !lessonInput.scenario) {
+            throw new Error(`Couldn't create scenario lesson "${lessonInput.title!.trim()}": the AI didn't generate a scenario for it.`);
+          }
           const [lesson] = await ctx.db
             .insert(contentItems)
-            .values({
-              tenantId: ctx.tenantId,
-              courseId: course.id,
-              moduleId: module.id,
-              type: "article",
-              title: lessonInput.title!.trim(),
-              description: lessonInput.description ?? null,
-              payload: { body },
-              position: lessonIndex,
-              createdByUserId: ctx.userId,
-            })
+            .values(
+              opts?.videoMode
+                ? {
+                    tenantId: ctx.tenantId,
+                    courseId: course.id,
+                    moduleId: module.id,
+                    type: "external_import" as const,
+                    title: lessonInput.title!.trim(),
+                    description: lessonInput.description ?? null,
+                    payload: { url: "pending", sourceType: "scorm" },
+                    position: lessonIndex,
+                    createdByUserId: ctx.userId,
+                  }
+                : opts?.interactiveMode
+                  ? {
+                      tenantId: ctx.tenantId,
+                      courseId: course.id,
+                      moduleId: module.id,
+                      type: "interactive" as const,
+                      title: lessonInput.title!.trim(),
+                      description: lessonInput.description ?? null,
+                      payload: { body, blocks: lessonInput.interactiveBlocks ?? [] },
+                      position: lessonIndex,
+                      createdByUserId: ctx.userId,
+                    }
+                  : opts?.scenarioMode
+                    ? {
+                        tenantId: ctx.tenantId,
+                        courseId: course.id,
+                        moduleId: module.id,
+                        type: "scenario" as const,
+                        title: lessonInput.title!.trim(),
+                        description: lessonInput.description ?? null,
+                        payload: { body, scenario: lessonInput.scenario },
+                        position: lessonIndex,
+                        createdByUserId: ctx.userId,
+                      }
+                    : {
+                        tenantId: ctx.tenantId,
+                        courseId: course.id,
+                        moduleId: module.id,
+                        type: "article" as const,
+                        title: lessonInput.title!.trim(),
+                        description: lessonInput.description ?? null,
+                        payload: { body },
+                        position: lessonIndex,
+                        createdByUserId: ctx.userId,
+                      },
+            )
             .returning();
+
           lessonResults.push({ id: lesson.id, title: lesson.title });
         }
         moduleResults.push({ id: module.id, title: module.title, lessons: lessonResults });

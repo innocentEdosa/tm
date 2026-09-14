@@ -16,9 +16,26 @@ export interface GenerateCourseParams {
   /** The staged "supporting document" file, if the admin picked one — uploaded to a scratch storage
    * key first, then referenced by key in the generate call. `null` for a prompt-only request. */
   documentFile: File | null;
+  /** Set when the wizard's "Video-based course" format was chosen — every lesson is generated as an
+   * AI avatar video (via HeyGen, SCORM-wrapped) instead of a written article. Only ever sent `true`
+   * when `fetchVideoGenerationConfigured` already confirmed a provider is configured; the backend
+   * re-checks this itself regardless (`course-generation-routes.ts`'s own defense-in-depth). */
+  videoMode?: boolean;
+  /** Set when the wizard's "Interactive course" format was chosen — every lesson gets 3-6 hands-on
+   * elements (click-to-reveal/matching/drag-and-drop/poll/knowledge-check/reflection), SCORM-wrapped
+   * alongside its usual written content. No configuration gate needed (unlike `videoMode`) — this
+   * has no external provider dependency, so it's always available. Mutually exclusive with
+   * `videoMode` — the backend rejects a request with both set. */
+  interactiveMode?: boolean;
+  /** Set when the wizard's "Scenario-based course" format was chosen — every lesson becomes a real
+   * branching decision tree (situations, choices, consequences, graded best/acceptable/poor
+   * outcomes), SCORM-wrapped instead of a plain written article. No configuration gate needed (same
+   * reasoning as `interactiveMode`). Mutually exclusive with both `videoMode` and `interactiveMode`
+   * — the backend rejects a request with more than one set. */
+  scenarioMode?: boolean;
 }
 
-export async function generateCourseFromAi({ subdomain, prompt, documentFile }: GenerateCourseParams): Promise<{ courseId: string }> {
+export async function generateCourseFromAi({ subdomain, prompt, documentFile, videoMode, interactiveMode, scenarioMode }: GenerateCourseParams): Promise<{ courseId: string }> {
   let documentStorageKey: string | undefined;
   let documentContentType: string | undefined;
 
@@ -36,7 +53,14 @@ export async function generateCourseFromAi({ subdomain, prompt, documentFile }: 
   const { data } = await tenantFetch<{ data: { courseId: string } }>("/ai/course-generation", {
     method: "POST",
     subdomain,
-    body: { prompt: prompt || undefined, documentStorageKey, documentContentType },
+    body: {
+      prompt: prompt || undefined,
+      documentStorageKey,
+      documentContentType,
+      videoMode: videoMode || undefined,
+      interactiveMode: interactiveMode || undefined,
+      scenarioMode: scenarioMode || undefined,
+    },
   });
   return data;
 }

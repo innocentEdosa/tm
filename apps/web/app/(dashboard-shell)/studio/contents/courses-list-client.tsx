@@ -22,11 +22,11 @@ const STATUS_BADGE_VARIANT: Record<CourseStatus, "success" | "warning" | "neutra
 };
 
 const ROW_ACTIONS_MENU_WIDTH = 140;
-const ROW_ACTIONS_MENU_HEIGHT = 84;
+const ROW_ACTIONS_MENU_HEIGHT = 120;
 
 // Mirrors training-needs-client.tsx's own RowActionsMenu exactly (portal-based, click-outside-to-close) —
 // no shared component exists yet for this pattern in this codebase.
-function RowActionsMenu({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) {
+function RowActionsMenu({ onEdit, onPerformance, onDelete }: { onEdit: () => void; onPerformance: () => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -84,6 +84,16 @@ function RowActionsMenu({ onEdit, onDelete }: { onEdit: () => void; onDelete: ()
               }}
             >
               Edit
+            </button>
+            <button
+              type="button"
+              className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-secondary hover:bg-slate-50 hover:text-primary"
+              onClick={() => {
+                setOpen(false);
+                onPerformance();
+              }}
+            >
+              Performance
             </button>
             <button
               type="button"
@@ -295,19 +305,29 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                   <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" className="cursor-pointer" aria-label={`Select ${course.title}`} />
                   </td>
-                  <td className="truncate px-4 py-3 text-sm font-medium text-primary" title={course.title}>
-                    {/* The course title/name is its own click target, opening the Standard Course
-                        Preview — distinct from the rest of the row, which still opens the editor. */}
-                    <button
-                      type="button"
-                      className="cursor-pointer truncate hover:underline"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        router.push(`/studio/contents/${course.id}/preview`);
-                      }}
-                    >
-                      {course.title}
-                    </button>
+                  <td className="px-4 py-3 text-sm font-medium text-primary" title={course.title}>
+                    <div className="flex items-center gap-2.5">
+                      {/* No fallback icon/color swatch when a course has no image — this list
+                          deliberately leaves the slot blank rather than showing a placeholder,
+                          unlike the other course-thumbnail sites in the app (my-courses,
+                          marketplace, preview) which all fall back to a BookOpen icon. */}
+                      {course.courseImageUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element -- presigned R2 URL, no next/image domain config for it
+                        <img src={course.courseImageUrl} alt="" className="h-8 w-8 shrink-0 rounded object-cover" />
+                      )}
+                      {/* The course title/name is its own click target, opening the Standard Course
+                          Preview — distinct from the rest of the row, which still opens the editor. */}
+                      <button
+                        type="button"
+                        className="min-w-0 cursor-pointer truncate hover:underline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          router.push(`/studio/contents/${course.id}/preview`);
+                        }}
+                      >
+                        {course.title}
+                      </button>
+                    </div>
                   </td>
                   <td className="truncate px-4 py-3 text-sm text-secondary">{course.category?.name ?? "Uncategorized"}</td>
                   <td className="px-4 py-3 text-sm text-secondary">{course.moduleCount}</td>
@@ -324,7 +344,11 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                   {canManage && (
                     <td className="px-4 py-3 text-right text-sm" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end">
-                        <RowActionsMenu onEdit={() => router.push(`/studio/contents/${course.id}/edit`)} onDelete={() => setDeleteTarget(course)} />
+                        <RowActionsMenu
+                        onEdit={() => router.push(`/studio/contents/${course.id}/edit`)}
+                        onPerformance={() => router.push(`/studio/contents/${course.id}/performance`)}
+                        onDelete={() => setDeleteTarget(course)}
+                      />
                       </div>
                     </td>
                   )}

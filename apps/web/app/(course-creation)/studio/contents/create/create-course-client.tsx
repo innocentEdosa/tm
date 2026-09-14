@@ -5,13 +5,13 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Eye, Image as ImageIcon, Upload, X } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Eye, Image as ImageIcon, Plus } from "lucide-react";
 import { Badge, Button, Input, RepeatableFieldList } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { SubdomainProvider, useSubdomain } from "@/lib/subdomain-context";
 import { CourseEditorApiProvider, useCourseEditorApi } from "@/lib/course-editor-context";
 import { tenantCourseEditorApi } from "@/lib/course-editor-adapter";
-import type { CourseLearnerProgressRow, CourseReview, CourseStatus, DeliveryMode, DurationUnit, TenantFile } from "@/lib/course-api-types";
+import type { CourseStatus, DeliveryMode, DurationUnit, TenantFile } from "@/lib/course-api-types";
 import { IMAGE_CONTENT_TYPES } from "@/lib/file-format";
 import CategoryCombobox from "@/app/(dashboard-shell)/studio/contents/category-combobox";
 import SettingsTab from "@/app/(dashboard-shell)/studio/contents/[courseId]/settings-tab";
@@ -28,14 +28,6 @@ const RichTextEditor = dynamic(() => import("@tm/ui").then((mod) => mod.RichText
 // of this page's initial bundle, same rationale as course-editor-client.tsx's own dynamic import of
 // the exact same component.
 const CurriculumShell = dynamic(() => import("@/app/(dashboard-shell)/studio/contents/[courseId]/curriculum-shell"), {
-  ssr: false,
-  loading: () => <div className="h-8 w-8 animate-spin rounded-full border-4 border-solid border-slate-300 border-t-transparent" />,
-});
-
-// Same code-splitting rationale — only needed once the Performance step actually renders, and that
-// step itself only ever appears once there's real learner/review activity to show (see
-// `hasPerformanceData` below), so most courses being created never pay for this bundle at all.
-const PerformanceShell = dynamic(() => import("@/app/(dashboard-shell)/studio/contents/[courseId]/performance-shell"), {
   ssr: false,
   loading: () => <div className="h-8 w-8 animate-spin rounded-full border-4 border-solid border-slate-300 border-t-transparent" />,
 });
@@ -71,14 +63,13 @@ function seedRequirements(values: string[]): string[] {
 }
 
 /** Mirrors the sections a course already goes through in the existing tabbed editor
- * (`course-editor-client.tsx`'s Information/Curriculum/Settings/Performance top tabs, with
- * Information's own "Course Details"/"Course Objectives" sub-tabs split out) — every step here
- * reuses that same editor's own components (`CurriculumShell`, `SettingsTab`, `PerformanceShell`)
- * once the draft course exists, so this wizard is a genuinely complete creation flow, not a preview
- * of one. "Performance" is appended conditionally (see `hasPerformanceData` in the component below) —
- * a brand-new course has no learners or reviews yet, so showing that step from the start would just
- * be an empty shell; it appears once there's something real to show. */
-const BASE_STEPS: { id: string; label: string }[] = [
+ * (`course-editor-client.tsx`'s Information/Curriculum/Settings top tabs, with Information's own
+ * "Course Details"/"Course Objectives" sub-tabs split out) — every step here reuses that same
+ * editor's own components (`CurriculumShell`, `SettingsTab`) once the draft course exists, so this
+ * wizard is a genuinely complete creation flow, not a preview of one. Performance (learners/reviews)
+ * lives at its own route (`[courseId]/performance`, reached from the course list) — it's a
+ * monitoring view of a course that already exists, not a step in setting one up. */
+const STEPS: { id: string; label: string }[] = [
   { id: "overview", label: "Course Overview" },
   { id: "objectives", label: "Course Objectives" },
   { id: "curriculum", label: "Curriculum" },
@@ -104,13 +95,14 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
 }
 
 /**
- * The "Media" panel — the course image uploads immediately on selection (creating the draft course
- * first if one doesn't exist yet), same "no separate save step" behavior as the old tabbed editor's
- * `course-image-field.tsx`, rather than staging a file locally until some later explicit save.
- * "Or choose from existing files" mirrors `course-image-field.tsx`'s own trigger + `ExistingFilePicker`
- * drawer exactly — `onReuse` (the parent's `handleReuseImage`) handles the same lazy-draft-creation
- * `ensureCourseId()` the plain upload path already needs, so this works identically whether or not a
- * draft course exists yet.
+ * The "Course thumbnail" uploader — the course image uploads immediately on selection (creating the
+ * draft course first if one doesn't exist yet), same "no separate save step" behavior as the old
+ * tabbed editor's `course-image-field.tsx`, rather than staging a file locally until some later
+ * explicit save. Upload mechanism, drag/drop handling, and validation are unchanged from before — only
+ * presentation changed: an inline strip of recent tenant image files (reusing the exact same
+ * `fetchTenantFiles`/`onReuse` plumbing `ExistingFilePicker`'s own drawer already uses) now sits below
+ * the dropzone for a one-click reuse, with a trailing "+" tile opening that same drawer for the full,
+ * searchable/paginated list — no second upload system, no new fetch.
  */
 function MediaPanel({
   imageUrl,
@@ -127,9 +119,19 @@ function MediaPanel({
   onReuse: (file: TenantFile) => Promise<void>;
   supportsFileManager: boolean;
 }) {
+  const api = useCourseEditorApi();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [reusingId, setReusingId] = useState<string | null>(null);
   const [reuseError, setReuseError] = useState<string | null>(null);
+
+  // Same query key `existing-file-picker.tsx`'s own drawer uses — this strip and that drawer always
+  // agree, and opening the drawer never triggers a second fetch of data already in cache.
+  const filesQuery = useQuery({
+    queryKey: ["tenant-files", api.cacheScope],
+    queryFn: () => api.fetchTenantFiles!(),
+    enabled: supportsFileManager,
+  });
+  const recentImages = (filesQuery.data ?? []).filter((f) => f.thumbnailUrl && f.contentType && IMAGE_CONTENT_TYPES.includes(f.contentType)).slice(0, 3);
 
   async function handleReuse(file: TenantFile) {
     setReuseError(null);
@@ -145,7 +147,8 @@ function MediaPanel({
   }
 
   return (
-    <Panel title="Media">
+    <div>
+      <p className="mb-3 text-sm font-semibold text-primary">Course thumbnail</p>
       {error && <p className="banner-error mb-2">{error}</p>}
       <input
         id="create-course-media-input"
@@ -159,19 +162,15 @@ function MediaPanel({
         }}
       />
       {imageUrl ? (
-        <div className="flex items-stretch gap-3">
-          <div className="relative h-24 w-36 shrink-0 overflow-hidden rounded-lg border border-border">
-            <Image src={imageUrl} alt="" fill sizes="144px" className="object-cover" />
-          </div>
+        <div className="group relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-slate-50">
+          <Image src={imageUrl} alt="" fill sizes="320px" className="object-cover" />
           <label
             htmlFor="create-course-media-input"
-            className={`flex flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border bg-slate-50 px-4 py-3 text-center ${
-              uploading ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-slate-100"
+            className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-primary/0 text-center opacity-0 transition-opacity group-hover:bg-primary/50 group-hover:opacity-100 ${
+              uploading ? "cursor-not-allowed" : "cursor-pointer"
             }`}
           >
-            <span className="text-sm text-secondary">
-              <span className="font-semibold underline">{uploading ? "Uploading…" : "Change"}</span>
-            </span>
+            <span className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-primary shadow-card-sm">{uploading ? "Uploading…" : "Change image"}</span>
           </label>
         </div>
       ) : (
@@ -182,27 +181,68 @@ function MediaPanel({
             e.preventDefault();
             if (!uploading) onUpload(e.dataTransfer.files?.[0]);
           }}
-          className={`flex w-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-slate-50 px-6 py-10 text-center ${
-            uploading ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-slate-100"
+          className={`flex w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-border bg-slate-50 px-6 py-10 text-center transition-colors ${
+            uploading ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:border-cta/40 hover:bg-cta/5"
           }`}
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-secondary">
-            <Upload className="h-4 w-4" />
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-secondary shadow-card-sm">
+            <ImageIcon className="h-4.5 w-4.5" />
           </span>
-          <p className="text-sm text-secondary">
-            <span className="font-semibold underline">{uploading ? "Uploading…" : "Click to upload"}</span> {!uploading && "or drag and drop"}
-          </p>
-          <p className="text-xs text-muted">Recommended .jpeg, .jpg, .png, or .webp</p>
+          <div>
+            <p className="text-sm font-semibold text-primary">{uploading ? "Uploading…" : "Upload course image"}</p>
+            {!uploading && <p className="mt-0.5 text-xs text-muted">Drag &amp; drop or click to browse</p>}
+          </div>
+          <p className="text-xs text-disabled">JPG, PNG, GIF or WebP · 5MB max</p>
         </label>
       )}
 
-      {supportsFileManager && (
+      {supportsFileManager && recentImages.length > 0 && (
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="mb-2 flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:underline"
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            Or choose from existing files
+          </button>
+          <div className="flex flex-wrap gap-2">
+            {recentImages.map((file) => (
+              <button
+                key={file.id}
+                type="button"
+                title={file.fileName}
+                disabled={reusingId !== null}
+                onClick={() => handleReuse(file)}
+                className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-border transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Image src={file.thumbnailUrl!} alt={file.fileName} fill sizes="56px" className="object-cover" />
+                {reusingId === file.id && (
+                  <span className="absolute inset-0 flex items-center justify-center bg-white/70">
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-cta border-t-transparent" />
+                  </span>
+                )}
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-label="Browse all existing files"
+              title="Browse all existing files"
+              onClick={() => setDrawerOpen(true)}
+              className="flex h-14 w-14 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-dashed border-border text-secondary hover:border-cta/40 hover:bg-cta/5 hover:text-cta"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+      {supportsFileManager && recentImages.length === 0 && (
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
-          className="mt-2 flex w-fit cursor-pointer items-center gap-1 text-sm font-medium text-primary hover:underline"
+          className="mt-3 flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-secondary hover:text-primary hover:underline"
         >
-          <ImageIcon className="h-4 w-4" />
+          <ImageIcon className="h-3.5 w-3.5" />
           Or choose from existing files
         </button>
       )}
@@ -216,11 +256,11 @@ function MediaPanel({
         usingId={reusingId}
         error={reuseError}
       />
-    </Panel>
+    </div>
   );
 }
 
-function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCourseId?: string; currentUserEmail: string }) {
+function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) {
   const router = useRouter();
   const subdomain = useSubdomain();
   const queryClient = useQueryClient();
@@ -276,30 +316,7 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
   });
   const course = courseQuery.data;
 
-  // Drives whether the "Performance" step exists at all — shares its query key/cache with
-  // `learners-tab.tsx`/`reviews-tab.tsx` (the tabs `PerformanceShell` itself renders), so opening
-  // this wizard "on edit" for a course that already has activity doesn't refetch what those tabs will
-  // fetch again a moment later. A brand-new course has neither yet, so the step simply isn't there
-  // until real learner or review activity exists.
-  const progressQuery = useQuery({
-    queryKey: ["course-learner-progress", courseId, subdomain],
-    queryFn: async () => {
-      const { data } = await tenantFetch<{ data: CourseLearnerProgressRow[] }>(`/courses/${courseId}/progress/learners`, { subdomain });
-      return data;
-    },
-    enabled: !!courseId,
-  });
-  const reviewsQuery = useQuery({
-    queryKey: ["course-reviews", courseId, subdomain],
-    queryFn: async () => {
-      const { data } = await tenantFetch<{ data: CourseReview[] }>(`/courses/${courseId}/reviews`, { subdomain });
-      return data;
-    },
-    enabled: !!courseId,
-  });
-  const hasPerformanceData = (progressQuery.data?.length ?? 0) > 0 || (reviewsQuery.data?.length ?? 0) > 0;
-  const steps = hasPerformanceData ? [...BASE_STEPS, { id: "performance", label: "Performance" }] : BASE_STEPS;
-  const lastStep = steps.length - 1;
+  const lastStep = STEPS.length - 1;
 
   useEffect(() => {
     if (!course) return;
@@ -421,40 +438,48 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
   const canContinue = !submitting && (currentStep === 0 ? canContinueOverview : true);
   const canPublish = !!courseId && !submitting;
 
+  /**
+   * Flushes whatever debounced autosave applies to the CURRENT step and awaits it directly, so
+   * `handleContinue` can't lose the last few keystrokes to the `AUTOSAVE_DELAY_MS` wait before
+   * advancing. Steps 2+ (Curriculum/Settings) have no debounce of their own to flush here — their
+   * own reused components save immediately on every change via their own mutations.
+   */
+  async function saveCurrentStep() {
+    if (currentStep === 0) {
+      if (overviewSaveTimeoutRef.current) clearTimeout(overviewSaveTimeoutRef.current);
+      let id = courseIdRef.current;
+      if (!id) {
+        const created = await api.createDraftCourse({ title: title.trim() });
+        id = created.id;
+        setCourseIdEverywhere(id);
+      }
+      await api.updateCourseDetails(id, {
+        title: title.trim(),
+        description,
+        category: categoryName,
+        ...(api.supportsSubcategory ? { subcategory } : {}),
+        deliveryMode,
+        duration: { value: Number(durationValue) || 0, unit: durationUnit },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["course", id, api.cacheScope] });
+      setAutosaveStatus("saved");
+    } else if (currentStep === 1 && courseIdRef.current) {
+      if (objectivesSaveTimeoutRef.current) clearTimeout(objectivesSaveTimeoutRef.current);
+      await api.updateObjectives(courseIdRef.current, { learningObjectives: objectives, requirements });
+      setAutosaveStatus("saved");
+    }
+  }
+
   // Every step already autosaves itself as the admin edits it (Overview/Objectives via the
   // schedule*Save functions above; Curriculum/Settings via their own reused components' own
-  // mutations) — Continue mainly just advances. It still flushes any pending debounce and awaits it
-  // directly, so clicking Continue right after typing can't lose the last few keystrokes to the
-  // `AUTOSAVE_DELAY_MS` wait, and so the draft is guaranteed to exist before Curriculum/Settings
-  // unlock.
+  // mutations) — Continue mainly just advances, via the same flush `saveCurrentStep()` performs, so
+  // the draft is guaranteed to exist before Curriculum/Settings unlock.
   async function handleContinue() {
     if (!canContinue) return;
     setSubmitting(true);
     setError(null);
     try {
-      if (currentStep === 0) {
-        if (overviewSaveTimeoutRef.current) clearTimeout(overviewSaveTimeoutRef.current);
-        let id = courseIdRef.current;
-        if (!id) {
-          const created = await api.createDraftCourse({ title: title.trim() });
-          id = created.id;
-          setCourseIdEverywhere(id);
-        }
-        await api.updateCourseDetails(id, {
-          title: title.trim(),
-          description,
-          category: categoryName,
-          ...(api.supportsSubcategory ? { subcategory } : {}),
-          deliveryMode,
-          duration: { value: Number(durationValue) || 0, unit: durationUnit },
-        });
-        await queryClient.invalidateQueries({ queryKey: ["course", id, api.cacheScope] });
-        setAutosaveStatus("saved");
-      } else if (currentStep === 1 && courseIdRef.current) {
-        if (objectivesSaveTimeoutRef.current) clearTimeout(objectivesSaveTimeoutRef.current);
-        await api.updateObjectives(courseIdRef.current, { learningObjectives: objectives, requirements });
-        setAutosaveStatus("saved");
-      }
+      await saveCurrentStep();
       setCurrentStep((step) => step + 1);
     } catch (err) {
       setError((err as Error).message);
@@ -462,6 +487,7 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
       setSubmitting(false);
     }
   }
+
 
   // The last step: publishes the course (draft → active) and returns to the course list — publishing
   // is the natural end of this flow, so there's no reason to land back inside an editor (old or new)
@@ -479,22 +505,87 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
     }
   }
 
+  // Editing an existing course reuses this exact same wizard (`[courseId]/edit/page.tsx`) — the
+  // header must read "Edit course" there, never the generic "Create course" copy, even though the
+  // course's own title (now form-only, never mirrored into the header per this redesign) is unknown
+  // until `course` itself loads.
+  const isEditing = !!existingCourseId;
+
   return (
     <div className="flex min-h-screen flex-col bg-surface">
       <div className="sticky top-0 z-20 shrink-0 border-b border-border bg-white">
-        <div className="flex items-center justify-between gap-4 px-8 py-4">
-          <div className="flex min-w-0 items-center gap-3">
+        {/* Three-column grid, not `mx-auto max-w-6xl` — the outer two columns are equal flexible
+            gutters (mirroring the footer's own edge-to-edge treatment: "Courses" pinned to the true
+            left edge, Draft/Preview pinned to the true right edge), while the middle column is capped
+            at the exact same 72rem (`max-w-6xl`) main uses below, so "Create course" and the step row's
+            own `px-8` land on the identical x as "Course thumbnail" regardless of viewport width —
+            `mx-auto` centering a fixed-width block inside "Courses ... Create course" siblings can't
+            guarantee that the way two equal flexible gutters can. */}
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)] items-start">
+          <div className="flex items-center py-4 pl-6">
             <button
               type="button"
-              aria-label="Close"
               onClick={() => router.push("/studio/contents")}
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-100"
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-medium text-secondary hover:text-primary"
             >
-              <X className="h-5 w-5" />
+              <ChevronLeft className="h-4 w-4" />
+              Courses
             </button>
-            <h1 className="min-w-0 text-lg font-bold break-words text-primary">{course?.title || "Create Course"}</h1>
           </div>
-          <div className="flex shrink-0 items-center gap-3">
+
+          <div className="min-w-0 px-8">
+            <div className="min-w-0 py-4">
+              <h1 className="truncate text-xl font-bold text-primary">{isEditing ? "Edit course" : "Create course"}</h1>
+              <p className="truncate text-sm text-muted">
+                {isEditing ? "Update the basic information for your course." : "Set up the basic information for your course."}
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <div className="flex min-w-max items-center">
+                {STEPS.map((step, index) => {
+                  // Curriculum/Settings reuse the real editor components, which need a courseId to
+                  // fetch against — those two stay disabled until "Course Overview" has created the draft.
+                  const locked = index >= 2 && !courseId;
+                  const completed = index < currentStep;
+                  const active = index === currentStep;
+                  return (
+                    <div key={step.id} className="flex items-center last:flex-none">
+                      {/* `-mb-px border-b-2` is the classic tab-underline trick — the active step's own
+                          bottom border lands exactly on top of this header's own `border-b` (set on the
+                          outermost sticky div above), rather than floating as a separate bar above it. */}
+                      <button
+                        type="button"
+                        aria-label={`Go to ${step.label}`}
+                        aria-current={active}
+                        disabled={locked}
+                        onClick={() => setCurrentStep(index)}
+                        title={locked ? "Finish Course Overview first" : step.label}
+                        className={`-mb-px flex shrink-0 cursor-pointer items-center gap-2 border-b-2 pb-3 transition-opacity disabled:cursor-not-allowed disabled:opacity-60 ${
+                          active ? "border-cta" : "border-transparent"
+                        }`}
+                      >
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                            completed || active ? "bg-cta text-white" : "border border-border bg-white text-muted"
+                          }`}
+                        >
+                          {completed ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : index + 1}
+                        </span>
+                        <span className={`text-sm font-medium whitespace-nowrap ${active ? "text-primary" : completed ? "text-secondary" : "text-muted"}`}>
+                          {step.label}
+                        </span>
+                      </button>
+                      {index < STEPS.length - 1 && (
+                        <span className={`mx-3 mb-3 h-px w-8 shrink-0 self-center sm:w-16 ${completed ? "bg-cta" : "bg-border"}`} aria-hidden="true" />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-3 py-4 pr-6">
             {course && <Badge variant={STATUS_BADGE_VARIANT[course.status]}>{STATUS_LABEL[course.status]}</Badge>}
             {course && courseId && (
               <button
@@ -508,85 +599,76 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
             )}
           </div>
         </div>
-        <div className="flex gap-2 px-8">
-          {steps.map((step, index) => {
-            // Curriculum/Settings reuse the real editor components, which need a courseId to fetch
-            // against — those two stay disabled until "Course Overview" has created the draft.
-            const locked = index >= 2 && !courseId;
-            return (
-              <button
-                key={step.id}
-                type="button"
-                aria-label={`Go to ${step.label}`}
-                aria-current={currentStep === index}
-                disabled={locked}
-                onClick={() => setCurrentStep(index)}
-                title={locked ? "Finish Course Overview first" : step.label}
-                className={`flex flex-1 flex-col items-start gap-1.5 transition-opacity ${locked ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:opacity-80"}`}
-              >
-                <span className={`text-xs font-medium ${currentStep === index ? "text-primary" : "text-muted"}`}>{step.label}</span>
-                <span className={`h-1 w-full rounded-full ${index <= currentStep ? "bg-cta" : "bg-slate-200"}`} />
-              </button>
-            );
-          })}
-        </div>
       </div>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-8 pt-8 pb-20">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-8 pt-8 pb-28">
         {error && <p className="banner-error mb-6">{error}</p>}
 
         {currentStep === 0 && (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[340px_1fr]">
-            <div className="flex flex-col gap-6">
-              {api.supportsCourseImage && (
-                <MediaPanel
-                  imageUrl={localImagePreview ?? course?.courseImageUrl ?? null}
-                  uploading={imageUploading}
-                  error={imageError}
-                  onUpload={handleImageFile}
-                  onReuse={handleReuseImage}
-                  supportsFileManager={api.supportsFileManager}
-                />
-              )}
-            </div>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr] lg:items-start">
+            {api.supportsCourseImage && (
+              <MediaPanel
+                imageUrl={localImagePreview ?? course?.courseImageUrl ?? null}
+                uploading={imageUploading}
+                error={imageError}
+                onUpload={handleImageFile}
+                onReuse={handleReuseImage}
+                supportsFileManager={api.supportsFileManager}
+              />
+            )}
 
-            <div className="flex flex-col gap-6">
-              <div>
-                <label className="field-label" htmlFor="create-course-title">
-                  Title <span className="text-red-600">*</span>
-                </label>
-                <Input
-                  id="create-course-title"
-                  placeholder="Write a title here"
-                  value={title}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setTitle(value);
-                    scheduleOverviewSave({ title: value, description, categoryName, subcategory, deliveryMode, durationValue, durationUnit });
-                  }}
-                  required
-                />
+            <div className="rounded-lg border border-border bg-white p-6 sm:p-8">
+              <div className="mb-6">
+                <h2 className="text-lg font-semibold text-primary">Course details</h2>
+                <p className="mt-1 text-sm text-muted">These details help learners understand what the course is about and how it will be delivered.</p>
               </div>
 
-              <div>
-                <label className="field-label" htmlFor="create-course-description">
-                  Full description
-                </label>
-                <RichTextEditor
-                  key={courseId ?? "new"}
-                  id="create-course-description"
-                  defaultValue={description}
-                  onChange={(html) => {
-                    setDescription(html);
-                    scheduleOverviewSave({ title, description: html, categoryName, subcategory, deliveryMode, durationValue, durationUnit });
-                  }}
-                  placeholder="Write description here"
-                />
+              <div className="flex flex-col gap-6">
+                <div>
+                  <label className="field-label" htmlFor="create-course-title">
+                    Title <span className="text-red-600">*</span>
+                  </label>
+                  <Input
+                    id="create-course-title"
+                    placeholder="Write a title here"
+                    value={title}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setTitle(value);
+                      scheduleOverviewSave({ title: value, description, categoryName, subcategory, deliveryMode, durationValue, durationUnit });
+                    }}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="field-label" htmlFor="create-course-description">
+                    Full description
+                  </label>
+                  <p className="field-hint mt-0">Give learners a clear overview of what they&apos;ll learn, who the course is for, and what they should expect.</p>
+                  <RichTextEditor
+                    key={courseId ?? "new"}
+                    id="create-course-description"
+                    defaultValue={description}
+                    onChange={(html) => {
+                      setDescription(html);
+                      scheduleOverviewSave({ title, description: html, categoryName, subcategory, deliveryMode, durationValue, durationUnit });
+                    }}
+                    placeholder="Write description here"
+                  />
+                </div>
               </div>
 
-              <Panel title="Option">
-                <div className="flex flex-col gap-4">
-                  {api.supportsCategoryList ? (
+              <div className="my-8 border-t border-border" aria-hidden="true" />
+
+              <div className="mb-6">
+                <h2 className="text-lg font-semibold text-primary">Course information</h2>
+                <p className="mt-1 text-sm text-muted">Categorise your course and set how it will be delivered.</p>
+              </div>
+
+              <div className="flex flex-col gap-6">
+                {api.supportsCategoryList ? (
+                  <div>
                     <CategoryCombobox
                       value={categoryName}
                       onChange={(value) => {
@@ -595,109 +677,113 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
                       }}
                       id="create-course-category"
                     />
-                  ) : (
-                    <div>
-                      <label className="field-label" htmlFor="create-course-category">
-                        Category <span className="text-red-600">*</span>
-                      </label>
-                      <input
-                        id="create-course-category"
-                        className="field-input"
-                        placeholder="e.g. Compliance, Leadership, Technical"
-                        value={categoryName}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setCategoryName(value);
-                          scheduleOverviewSave({ title, description, categoryName: value, subcategory, deliveryMode, durationValue, durationUnit });
-                        }}
-                        required
-                      />
-                    </div>
-                  )}
-
-                  {api.supportsSubcategory && (
-                    <div>
-                      <label className="field-label" htmlFor="create-course-subcategory">
-                        Subcategory
-                      </label>
-                      <input
-                        id="create-course-subcategory"
-                        className="field-input"
-                        placeholder="e.g. Workplace Safety"
-                        value={subcategory}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setSubcategory(value);
-                          scheduleOverviewSave({ title, description, categoryName, subcategory: value, deliveryMode, durationValue, durationUnit });
-                        }}
-                      />
-                    </div>
-                  )}
-
+                    <p className="field-hint">Choose the category that best describes this course.</p>
+                  </div>
+                ) : (
                   <div>
-                    <label className="field-label" htmlFor="create-course-delivery-mode">
-                      Delivery mode
+                    <label className="field-label" htmlFor="create-course-category">
+                      Category <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      id="create-course-category"
+                      className="field-input"
+                      placeholder="e.g. Compliance, Leadership, Technical"
+                      value={categoryName}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setCategoryName(value);
+                        scheduleOverviewSave({ title, description, categoryName: value, subcategory, deliveryMode, durationValue, durationUnit });
+                      }}
+                      required
+                    />
+                    <p className="field-hint">Choose the category that best describes this course.</p>
+                  </div>
+                )}
+
+                {api.supportsSubcategory && (
+                  <div>
+                    <label className="field-label" htmlFor="create-course-subcategory">
+                      Subcategory
+                    </label>
+                    <input
+                      id="create-course-subcategory"
+                      className="field-input"
+                      placeholder="e.g. Workplace Safety"
+                      value={subcategory}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setSubcategory(value);
+                        scheduleOverviewSave({ title, description, categoryName, subcategory: value, deliveryMode, durationValue, durationUnit });
+                      }}
+                    />
+                    <p className="field-hint">Choose a subcategory to help learners find this course.</p>
+                  </div>
+                )}
+
+                <div>
+                  <label className="field-label" htmlFor="create-course-delivery-mode">
+                    Delivery mode
+                  </label>
+                  <select
+                    id="create-course-delivery-mode"
+                    className="field-input"
+                    value={deliveryMode}
+                    onChange={(e) => {
+                      const value = e.target.value as DeliveryMode;
+                      setDeliveryMode(value);
+                      scheduleOverviewSave({ title, description, categoryName, subcategory, deliveryMode: value, durationValue, durationUnit });
+                    }}
+                  >
+                    {Object.entries(DELIVERY_MODE_LABEL).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="field-hint">How will learners complete this course?</p>
+                </div>
+
+                <div className="flex gap-2">
+                  <div className="flex-1">
+                    <label className="field-label" htmlFor="create-course-duration">
+                      Estimate duration
+                    </label>
+                    <Input
+                      id="create-course-duration"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={durationValue}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setDurationValue(value);
+                        scheduleOverviewSave({ title, description, categoryName, subcategory, deliveryMode, durationValue: value, durationUnit });
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="create-course-duration-unit">
+                      Unit
                     </label>
                     <select
-                      id="create-course-delivery-mode"
+                      id="create-course-duration-unit"
                       className="field-input"
-                      value={deliveryMode}
+                      value={durationUnit}
                       onChange={(e) => {
-                        const value = e.target.value as DeliveryMode;
-                        setDeliveryMode(value);
-                        scheduleOverviewSave({ title, description, categoryName, subcategory, deliveryMode: value, durationValue, durationUnit });
+                        const value = e.target.value as DurationUnit;
+                        setDurationUnit(value);
+                        scheduleOverviewSave({ title, description, categoryName, subcategory, deliveryMode, durationValue, durationUnit: value });
                       }}
                     >
-                      {Object.entries(DELIVERY_MODE_LABEL).map(([value, label]) => (
+                      {Object.entries(DURATION_UNIT_LABEL).map(([value, label]) => (
                         <option key={value} value={value}>
                           {label}
                         </option>
                       ))}
                     </select>
                   </div>
-
-                  <div className="flex gap-2">
-                    <div className="flex-1">
-                      <label className="field-label" htmlFor="create-course-duration">
-                        Estimate duration
-                      </label>
-                      <Input
-                        id="create-course-duration"
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={durationValue}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setDurationValue(value);
-                          scheduleOverviewSave({ title, description, categoryName, subcategory, deliveryMode, durationValue: value, durationUnit });
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label className="field-label" htmlFor="create-course-duration-unit">
-                        Unit
-                      </label>
-                      <select
-                        id="create-course-duration-unit"
-                        className="field-input"
-                        value={durationUnit}
-                        onChange={(e) => {
-                          const value = e.target.value as DurationUnit;
-                          setDurationUnit(value);
-                          scheduleOverviewSave({ title, description, categoryName, subcategory, deliveryMode, durationValue, durationUnit: value });
-                        }}
-                      >
-                        {Object.entries(DURATION_UNIT_LABEL).map(([value, label]) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
                 </div>
-              </Panel>
+              </div>
             </div>
           </div>
         )}
@@ -739,29 +825,34 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
         {currentStep === 2 && courseId && <CurriculumShell courseId={courseId} readOnly={false} />}
 
         {currentStep === 3 && courseId && <SettingsTab courseId={courseId} readOnly={false} />}
-
-        {currentStep === 4 && hasPerformanceData && courseId && (
-          <PerformanceShell courseId={courseId} courseName={course?.title ?? title} readOnly={false} currentUserEmail={currentUserEmail} />
-        )}
       </main>
 
-      {/* Persistent across every step — a narrow, centered floating card (not full width, and well
-          short of the content column's own max-w-6xl). `sticky` (not `fixed`) plus `main`'s own
-          `flex-1` keeps it pinned to the viewport bottom on short steps while still scrolling
-          normally with tall ones (e.g. Curriculum). */}
-      <div className="sticky bottom-3 z-20 mx-auto w-full max-w-xl px-8">
-        <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-white px-5 py-3 shadow-card-lg">
-          <div className="flex items-center gap-1.5 text-xs text-muted">
+      {/* A full-width bar fixed to the viewport bottom — stays visible while scrolling regardless of
+          how tall the current step's content is (unlike the old `sticky` floating card, which only
+          ever reached the bottom on short steps). `main`'s own `pb-28` above keeps the last field of
+          every step clear of this bar's height. Only steps 0/1 have a debounced autosave worth an
+          explicit "Save" affordance (see `saveCurrentStep`'s own doc comment) — Curriculum/Settings
+          already save every change instantly via their own reused components. */}
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-white">
+        <div className="flex w-full items-center justify-between gap-4 px-6 py-4">
+          <div className="flex items-center gap-2 text-sm text-secondary">
             {autosaveStatus === "saving" ? (
               <>
-                <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+                <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
                 <span>Saving…</span>
               </>
             ) : (
-              courseId && <span>Saved to draft</span>
+              courseId && (
+                <>
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-green-600 text-white">
+                    <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                  </span>
+                  <span>Saved to draft</span>
+                </>
+              )
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
             {currentStep > 0 && (
               <button
                 type="button"
@@ -780,6 +871,7 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
             ) : (
               <Button size="sm" onClick={handleContinue} disabled={!canContinue} isLoading={submitting}>
                 Continue
+                <ArrowRight className="h-4 w-4" />
               </Button>
             )}
           </div>
@@ -795,24 +887,13 @@ function CreateCourseInner({ existingCourseId, currentUserEmail }: { existingCou
  * edit", to reopen an existing one (`courseId` passed by `[courseId]/edit/page.tsx`) in the exact
  * same step-based flow instead of the old tabbed editor. The old tabbed editor
  * (`(dashboard-shell)/studio/contents/[courseId]/*`) is intentionally left in place, unchanged.
- * `currentUserEmail` is only ever consumed once the conditional "Performance" step actually renders
- * (`PerformanceShell`'s own review-response attribution) — always passed through regardless, same as
- * `course-editor-client.tsx`'s own unconditional prop.
  */
-export default function CreateCourseClient({
-  subdomain,
-  courseId,
-  currentUserEmail,
-}: {
-  subdomain: string;
-  courseId?: string;
-  currentUserEmail: string;
-}) {
+export default function CreateCourseClient({ subdomain, courseId }: { subdomain: string; courseId?: string }) {
   const api = tenantCourseEditorApi(subdomain);
   return (
     <SubdomainProvider subdomain={subdomain}>
       <CourseEditorApiProvider api={api}>
-        <CreateCourseInner existingCourseId={courseId} currentUserEmail={currentUserEmail} />
+        <CreateCourseInner existingCourseId={courseId} />
       </CourseEditorApiProvider>
     </SubdomainProvider>
   );

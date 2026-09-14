@@ -5,6 +5,8 @@ import type { ContentItem } from "@/lib/course-api-types";
 import ScormEmbed from "./scorm-embed";
 import UploadedVideoEmbed from "./uploaded-video-embed";
 import QuizPlayer from "./quiz-player";
+import InteractiveContentPlayer from "./interactive-content-player";
+import ScenarioContentPlayer from "./scenario-content-player";
 
 /** Viewport-relative rather than a fixed px guess, so it scales the same way a 16:9 video's own
  * height does as the window resizes (and matches the article case's own `max-h-[70vh]` scale) —
@@ -43,7 +45,15 @@ function EmptyMedia({ message }: { message: string }) {
 /** The content-type-aware media renderer alone — video/article/live-class/SCORM/etc. — with no
  * title, description, or complete-toggle chrome around it; those now live in the "Overview" tab
  * body (`player-tabs.tsx`), assembled by `course-player-client.tsx`. */
-export default function LessonMedia({ item, onVideoEnded }: { item: ContentItem; onVideoEnded: () => void }) {
+export default function LessonMedia({
+  item,
+  onVideoEnded,
+  onScenarioComplete,
+}: {
+  item: ContentItem;
+  onVideoEnded: () => void;
+  onScenarioComplete: (result: { passed: boolean; scoreRaw: number; scoreMax: number }) => void;
+}) {
   switch (item.type) {
     case "video": {
       if (item.payload.videoAttachmentId) {
@@ -89,6 +99,12 @@ export default function LessonMedia({ item, onVideoEnded }: { item: ContentItem;
 
     case "test":
       return <QuizPlayer contentItemId={item.id} />;
+
+    case "interactive":
+      return <InteractiveContentPlayer body={item.payload.body} blocks={item.payload.blocks ?? []} />;
+
+    case "scenario":
+      return <ScenarioContentPlayer body={item.payload.body} scenario={item.payload.scenario} onComplete={onScenarioComplete} />;
 
     case "assignment":
       return (

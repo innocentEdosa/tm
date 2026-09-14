@@ -142,18 +142,22 @@ export interface PopoverMenuItemProps {
   hero?: boolean;
   showChevron?: boolean;
   onClick: () => void;
+  /** Overrides the icon wrapper's default neutral `bg-slate-100 text-secondary` — e.g. a caller
+   * distinguishing several content types by color (`content-item-type-picker.tsx`'s per-type
+   * badges). Every other existing caller is unaffected, since this defaults to the original classes. */
+  iconClassName?: string;
 }
 
 /** A single option row for use inside a `Popover` — icon+title, or icon+title+subtitle when
  * `subtitle` is given. */
-export function PopoverMenuItem({ icon, title, subtitle, hero = false, showChevron = false, onClick }: PopoverMenuItemProps) {
+export function PopoverMenuItem({ icon, title, subtitle, hero = false, showChevron = false, onClick, iconClassName = "bg-slate-100 text-secondary" }: PopoverMenuItemProps) {
   return (
     <button
       type="button"
       className={`flex w-full cursor-pointer items-center gap-3 text-left hover:bg-slate-50 ${subtitle ? "items-start px-4 py-3" : "px-3 py-2"} ${hero ? "py-4" : ""}`}
       onClick={onClick}
     >
-      <span className={`flex shrink-0 items-center justify-center rounded-lg bg-slate-100 text-secondary ${subtitle ? "h-9 w-9" : "h-7 w-7"}`}>{icon}</span>
+      <span className={`flex shrink-0 items-center justify-center rounded-lg ${iconClassName} ${subtitle ? "h-9 w-9" : "h-7 w-7"}`}>{icon}</span>
       <span className="flex-1">
         <span className={`block text-sm text-primary ${subtitle ? "font-semibold" : "font-medium"}`}>{title}</span>
         {subtitle && <span className="block text-sm text-muted">{subtitle}</span>}

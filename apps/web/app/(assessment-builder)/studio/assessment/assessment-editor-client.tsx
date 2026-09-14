@@ -27,21 +27,11 @@ const HEADER_TABS: { key: QuizFormTab; label: string; icon: React.ReactNode }[] 
  * rows specifically so this number stays true regardless of content. */
 export const ASSESSMENT_EDITOR_HEADER_HEIGHT_PX = 112;
 
-/** Deterministic height reserved for the floating Save/Publish footer bar below (its own padding +
- * button height + the `bottom-3` gap above the viewport edge) — same "real height, not a guess"
- * reasoning as `ASSESSMENT_EDITOR_HEADER_HEIGHT_PX`, subtracted from the Questions tab's full-height
- * sidebar so it leaves room for the footer instead of running underneath it. */
-export const ASSESSMENT_EDITOR_FOOTER_HEIGHT_PX = 76;
-
-/** The footer's "Saving…" indicator — three animated squares (raw SVG data URI, not a Tailwind
- * `animate-spin` circle) as supplied for this page specifically. */
-const SAVING_LOADER_BG =
-  `url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">` +
-  `<g fill="%231A56DB" stroke="%231A56DB" stroke-width="15">` +
-  `<rect width="30" height="30" x="125" y="45"><animateTransform attributeName="transform" type="translate" calcMode="spline" dur="2" values="0 0;0 80;0 80;0 80;-80 80;" keySplines=".5 0 .5 1;.5 0 .5 1;.5 0 .5 1;.5 0 .5 1" repeatCount="indefinite"></animateTransform></rect>` +
-  `<rect width="30" height="30" x="45" y="45"><animateTransform attributeName="transform" type="translate" calcMode="spline" dur="2" values="0 0;0 0;80 0;80 0;80 0;" keySplines=".5 0 .5 1;.5 0 .5 1;.5 0 .5 1;.5 0 .5 1" repeatCount="indefinite"></animateTransform></rect>` +
-  `<rect width="30" height="30" x="45" y="125"><animateTransform attributeName="transform" type="translate" calcMode="spline" dur="2" values="0 0;0 0 ;0 0;0 -80;0 -80;" keySplines=".5 0 .5 1;.5 0 .5 1;.5 0 .5 1;.5 0 .5 1" repeatCount="indefinite"></animateTransform></rect>` +
-  `</g></svg>')`;
+/** Deterministic height reserved for the full-width Save/Publish footer bar below (`py-4` + the
+ * `btn-sm` button's own `h-9` + its 1px top border) — same "real height, not a guess" reasoning as
+ * `ASSESSMENT_EDITOR_HEADER_HEIGHT_PX`, subtracted from the Questions tab's full-height sidebar so
+ * it leaves room for the footer instead of running underneath it. */
+export const ASSESSMENT_EDITOR_FOOTER_HEIGHT_PX = 69;
 
 const STATUS_BADGE_VARIANT: Record<ContentStatus, "success" | "warning" | "neutral"> = {
   published: "success",
@@ -115,7 +105,7 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
 
   return (
     <div className="flex min-h-screen flex-col bg-surface">
-      <header className="fixed w-full top-0 z-20 shrink-0 border-b border-border bg-white">
+      <header className="sticky top-0 z-20 shrink-0 border-b border-border bg-white">
         <div className="flex h-16 items-center justify-between gap-4 px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -127,47 +117,55 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
               <ArrowLeft className="h-5 w-5" />
             </button>
             <h1 className="min-w-0 truncate text-xl font-bold text-primary">{title}</h1>
-            {currentId && <Badge variant={STATUS_BADGE_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>}
           </div>
-          {canManage && (
-            <div className="flex h-9 shrink-0 items-center gap-2">
-              {currentId ? (
-                <a
-                  href={`/learning/my-assessments/${currentId}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex h-9 shrink-0 cursor-pointer items-center rounded-lg bg-slate-100 px-3 text-sm font-medium text-secondary hover:bg-slate-200 hover:text-primary"
+          <div className="flex h-9 shrink-0 items-center gap-2">
+            {/* Kept outside the `canManage` block below (unlike Preview/Settings) — a viewer without
+                manage rights should still see the status, only the manager-only actions are gated. */}
+            {currentId && <Badge variant={STATUS_BADGE_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>}
+            {canManage && (
+              <>
+                {currentId ? (
+                  <a
+                    href={`/learning/my-assessments/${currentId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex h-9 shrink-0 cursor-pointer items-center rounded-lg bg-slate-100 px-3 text-sm font-medium text-secondary hover:bg-slate-200 hover:text-primary"
+                  >
+                    Preview
+                  </a>
+                ) : (
+                  <span
+                    title="Add a title first — preview is available once this assessment is saved"
+                    className="flex h-9 shrink-0 cursor-not-allowed items-center rounded-lg bg-slate-100 px-3 text-sm font-medium text-disabled"
+                  >
+                    Preview
+                  </span>
+                )}
+                <button
+                  type="button"
+                  aria-label="Assessment settings"
+                  title="Assessment settings"
+                  onClick={() => setSettingsDrawerOpen(true)}
+                  className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border text-secondary hover:bg-slate-100 hover:text-primary"
                 >
-                  Preview
-                </a>
-              ) : (
-                <span
-                  title="Add a title first — preview is available once this assessment is saved"
-                  className="flex h-9 shrink-0 cursor-not-allowed items-center rounded-lg bg-slate-100 px-3 text-sm font-medium text-disabled"
-                >
-                  Preview
-                </span>
-              )}
-              <button
-                type="button"
-                aria-label="Assessment settings"
-                title="Assessment settings"
-                onClick={() => setSettingsDrawerOpen(true)}
-                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border text-secondary hover:bg-slate-100 hover:text-primary"
-              >
-                <SettingsIcon className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+                  <SettingsIcon className="h-4 w-4" />
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
-        <div className="flex h-12 gap-6 px-8">
+        {/* Same tab styling as the course-nested quiz editor's own Questions/Results tabs
+            (quiz-form.tsx's uncontrolled branch) — border-b-2 underline per tab, `px-3 py-2` on each
+            button, and its own `border-b border-border` under the row, rather than this page's
+            earlier fixed-height/`-mb-px` variant. */}
+        <div className="flex items-center gap-1 border-b border-border px-8">
           {HEADER_TABS.filter((t) => t.key !== "results" || currentId).map((t) => (
             <button
               key={t.key}
               type="button"
               onClick={() => setQuizTab(t.key)}
-              className={`-mb-px flex items-center gap-1.5 border-b-2 text-sm font-medium transition-colors ${
+              className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
                 quizTab === t.key ? "border-cta text-cta" : "border-transparent text-secondary hover:text-primary"
               }`}
             >
@@ -216,22 +214,23 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
         return quizTab === "questions" ? quizForm : <main className="mx-auto w-full max-w-7xl px-8 pt-8 pb-8">{quizForm}</main>;
       })()}
 
-      {/* Same floating footer pattern as the course-creation wizard (`create-course-client.tsx`):
-          a narrow, centered, sticky-to-viewport-bottom card holding the save status and the primary
-          action — Save/Publish live here instead of the header now, next to the same live status. */}
+      {/* Same full-width footer frame as the course-creation wizard (`create-course-client.tsx`):
+          an edge-to-edge bar pinned to the viewport bottom with just a top border, not a floating
+          rounded/shadowed card — Save/Publish live here instead of the header, next to the same
+          live save-status indicator styling. */}
       {canManage && (
-        <div className="fixed bottom-3 z-20 mx-auto w-full left-0 right-0 max-w-xl px-8">
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-white px-5 py-3 shadow-card-lg">
-            <div className="flex items-center gap-1.5 text-xs text-muted">
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-white">
+          <div className="flex w-full items-center justify-between gap-4 px-6 py-4">
+            <div className="flex items-center gap-2 text-sm text-secondary">
               {saveStatus === "saving" ? (
                 <>
-                  <span className="h-4 w-4 shrink-0 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: SAVING_LOADER_BG }} aria-hidden="true" />
+                  <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
                   <span>Saving…</span>
                 </>
               ) : (
                 currentId && (
                   <>
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-green-500 text-white">
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-green-600 text-white">
                       <Check className="h-2.5 w-2.5" strokeWidth={3} />
                     </span>
                     <span>All changes saved</span>

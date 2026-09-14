@@ -12,7 +12,15 @@ export type CourseStatus = "draft" | "active" | "archived";
  * exists in the course editor UI) — every UI that renders or mutates this value must still treat it
  * as a first-class state, not an unexpected one. */
 export type ContentStatus = "draft" | "published" | "archived";
-export type ContentItemType = "video" | "article" | "live_class" | "test" | "assignment" | "external_import";
+export type ContentItemType =
+  | "video"
+  | "article"
+  | "live_class"
+  | "test"
+  | "assignment"
+  | "external_import"
+  | "interactive"
+  | "scenario";
 
 export interface CourseCategory {
   id: string;
@@ -109,6 +117,39 @@ export interface QuizSettings {
   resultMessages?: { passed?: string; failed?: string };
 }
 
+/** Mirrors the backend's `interactiveBlock` schema (`apps/api/src/scorm/interactive-block-schema.ts`)
+ * — the six interactive elements a lesson can mix and match, shared by both AI generation and manual
+ * authoring (`interactive-content-form.tsx`). Plain text only, matching the backend's own
+ * DOM-rendered-never-innerHTML contract. */
+export type InteractiveBlock =
+  | { type: "reveal"; prompt: string; content: string }
+  | { type: "matching"; instructions: string; pairs: { left: string; right: string }[] }
+  | { type: "drag_drop"; instructions: string; items: { label: string; targetLabel: string }[] }
+  | { type: "poll"; question: string; options: string[] }
+  | { type: "knowledge_check"; question: string; options: string[]; correctOptionIndex: number; explanation?: string }
+  | { type: "reflection"; prompt: string };
+
+/** Mirrors the backend's `scenario` schema (`apps/api/src/scorm/scenario-schema.ts`) — a branching
+ * decision tree, shared by both AI generation and manual authoring (`scenario-content-form.tsx`).
+ * Plain text only, matching the backend's own DOM-rendered-never-innerHTML contract. */
+export interface ScenarioOption {
+  id: string;
+  label: string;
+  consequence: string;
+  outcomeTier: "best" | "acceptable" | "poor";
+  nextNodeId?: string;
+}
+export interface ScenarioNode {
+  id: string;
+  situation: string;
+  options: ScenarioOption[];
+}
+export interface Scenario {
+  startNodeId: string;
+  nodes: ScenarioNode[];
+  passingScorePercent?: number;
+}
+
 export interface ContentItemPayload {
   url?: string;
   body?: string;
@@ -122,6 +163,11 @@ export interface ContentItemPayload {
    * exists yet. A valid DRAFT-only placeholder; the backend refuses to let a lesson in this state be
    * published (`course-service.ts`'s `updateLesson`). */
   uploadPending?: boolean;
+  /** Interactive blocks for `type: "interactive"` content — see `body` above for the prose that goes
+   * alongside them. */
+  blocks?: InteractiveBlock[];
+  /** Branching tree for `type: "scenario"` content — see `body` above for the intro prose. */
+  scenario?: Scenario;
   /** `type: "test"` (and, unstructured/legacy, `"assignment"`) only. */
   questions?: AssessmentQuestion[];
   /** `type: "test"` only. */

@@ -2,39 +2,21 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { FileText, FileUp, Layers, ListChecks, Plus, Route, Sparkles, UploadCloud, X } from "lucide-react";
+import { FileText, Layers, ListChecks, Plus, Route, Sparkles, UploadCloud } from "lucide-react";
 import { Button, ContentTypeCard, Input, Modal } from "@tm/ui";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import { uploadFileToPresignedUrl } from "@/lib/course-editor-adapter";
 import { useOptionalSubdomain } from "@/lib/subdomain-context";
 import { generateCourseFromAi } from "@/lib/ai-course-generation";
-
-// Tiptap/ProseMirror is one of the heaviest deps in @tm/ui — code-split it, same rationale as
-// course-details-panel.tsx's own dynamic import.
-const RichTextEditor = dynamic(() => import("@tm/ui").then((mod) => mod.RichTextEditor), {
-  ssr: false,
-  loading: () => <div className="h-[160px] animate-pulse rounded-lg border border-border bg-slate-50" />,
-});
+import { fetchVideoGenerationConfigured } from "@/lib/ai-video-generation";
+import { AiCourseWizardModal } from "./ai-course-wizard-modal";
+import { useAiCourseWizardState } from "./ai-course-wizard-state";
+import { buildPromptFromAnswers } from "./ai-course-wizard-prompt";
+import { canGenerate } from "./ai-course-wizard-types";
 
 type ContentType = "course" | "quiz_assignment" | "learning_path";
 type CourseMethod = "ai" | "manual" | "scorm";
-
-// The "AI-Assisted Generation" supporting-document upload — this is a client-side-only accept/size
-// guard for immediate feedback; the real allowlist check (`attachment-allowlist.ts`'s
-// `ai_course_generation_document` entry) is enforced again server-side, same "trust nothing from the
-// client" posture as every other upload in this app.
-const AI_DOCUMENT_ACCEPT = ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp";
-const AI_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
-
-/** The rich-text prompt editor's `onChange` gives back HTML (e.g. a truly empty editor is still
- * `"<p></p>"`, not `""`) — `.trim()` alone can't tell "genuinely blank" from "just markup," so the
- * Generate button's enabled state and this modal's own validation both need an actual visible-text
- * check instead. */
-function hasVisibleText(html: string): boolean {
-  return html.replace(/<[^>]*>/g, "").trim().length > 0;
-}
 
 const CONTENT_TYPES: { id: ContentType; icon: ReactNode; iconBg: string; title: string; description: string }[] = [
   {
@@ -75,9 +57,10 @@ const CONTENT_TYPE_LABEL: Record<ContentType, string> = {
  * soon" note it used to show; Learning path still has no backend concept, so it's the only one left
  * routing to that note — same convention as every other unbuilt entry point in this feature (e.g.
  * `content-item-type-picker.tsx`'s own AI option). "Generate with AI" opens straight into the
- * "AI-Assisted Generation" modal below — a rich-text prompt plus an optional supporting-document
- * upload, no separate method-selection step — but nothing behind either field is wired up yet, so
- * "Generate course" has nothing to actually call.
+ * `AiCourseWizardModal` (`ai-course-wizard-modal.tsx`) — a 3-step guided questionnaire (Essentials /
+ * Experience Design / Advanced Controls) plus an optional supporting-document upload. Its answers are
+ * flattened into a plain-text prompt (`buildPromptFromAnswers`) for the existing prompt-only backend
+ * until a follow-up task teaches it to accept the structured answers directly.
  */
 export default function CreateCourseMenu({
   editorBasePath = "/studio/contents",
@@ -102,22 +85,33 @@ export default function CreateCourseMenu({
   const [selectedCourseMethod, setSelectedCourseMethod] = useState<CourseMethod | null>(null);
   const [comingSoonType, setComingSoonType] = useState<ContentType | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
-  // Deliberately never reset just by closing (via the X, backdrop click, or navigating back to an
-  // earlier step) — only a successful generation clears these. An admin who spent a minute writing a
-  // prompt and then closes the modal by mistake must find it exactly as they left it when they
-  // reopen "Generate with AI". `aiGenerating`/`aiGenerateError` live at this same level (not inside
-  // the modal's own JSX) for the same reason: closing the modal mid-generation must not lose track of
-  // an in-flight request — reopening shows "Generating…" still in progress rather than a blank form
-  // that looks like nothing is happening (this feature's own "user closes the modal while generation
-  // is running" requirement).
-  const [aiPrompt, setAiPrompt] = useState("");
-  const [aiDocumentFile, setAiDocumentFile] = useState<File | null>(null);
-  const [aiDocumentError, setAiDocumentError] = useState<string | null>(null);
-  const [aiGenerating, setAiGenerating] = useState(false);
-  const [aiGenerateError, setAiGenerateError] = useState<string | null>(null);
+  // Deliberately lives in the parent, not inside `AiCourseWizardModal` — `Modal` unmounts its
+  // children whenever `open` is false, so anything that must survive "admin closes the wizard mid-fill
+  // or mid-generation" has to live one level up. See `ai-course-wizard-state.ts` for the full rationale.
+  const aiWizard = useAiCourseWizardState();
   const [scormModalOpen, setScormModalOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  // AI Video-Lesson Generation — whether "Video-based course" should be offered as a real option in
+  // the wizard, per this feature's own "hide, don't silently substitute" requirement (unlike
+  // AI_PROVIDER_API_KEY for text generation, which is never checked client-side and just fails at
+  // submit time instead). Defaults to hidden until the check resolves, not shown-then-yanked.
+  const [videoConfigured, setVideoConfigured] = useState(false);
+
+  useEffect(() => {
+    if (!subdomain || !api.supportsAiGeneration) return;
+    let cancelled = false;
+    fetchVideoGenerationConfigured(subdomain)
+      .then((configured) => {
+        if (!cancelled) setVideoConfigured(configured);
+      })
+      .catch(() => {
+        if (!cancelled) setVideoConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subdomain, api.supportsAiGeneration]);
 
   // Guards the async generation handler's own `setState` calls against firing after this component
   // has unmounted (e.g. the admin navigates fully away from the courses list mid-generation) — the
@@ -135,28 +129,29 @@ export default function CreateCourseMenu({
     setTypeModalOpen(true);
   }
 
-  function handleContinue() {
-    if (!selectedType) return;
+  // Selecting a card advances immediately — no separate "Continue" click needed.
+  function selectType(type: ContentType) {
+    setSelectedType(type);
     setTypeModalOpen(false);
-    if (selectedType === "course") {
+    if (type === "course") {
       setSelectedCourseMethod(null);
       setCourseMethodModalOpen(true);
-    } else if (selectedType === "quiz_assignment" && api.supportsStandaloneAssessment) {
+    } else if (type === "quiz_assignment" && api.supportsStandaloneAssessment) {
       // Standalone Assessments — the only one of the three non-"course" types with a real backend
       // concept behind it now; routes straight into the standalone assessment editor (`QuizForm`,
       // reused unchanged) rather than the "coming soon" note the other two still show.
       router.push("/studio/assessment/new");
     } else {
-      setComingSoonType(selectedType);
+      setComingSoonType(type);
     }
   }
 
-  function handleCourseMethodContinue() {
-    if (!selectedCourseMethod) return;
+  function selectCourseMethod(method: CourseMethod) {
+    setSelectedCourseMethod(method);
     setCourseMethodModalOpen(false);
-    if (selectedCourseMethod === "ai") {
+    if (method === "ai") {
       setAiModalOpen(true);
-    } else if (selectedCourseMethod === "manual") {
+    } else if (method === "manual") {
       if (manualCreateHref) {
         router.push(manualCreateHref);
       } else {
@@ -180,38 +175,31 @@ export default function CreateCourseMenu({
     }
   }
 
-  function handleAiDocumentSelected(file: File | undefined) {
-    if (!file) return;
-    if (file.size > AI_DOCUMENT_MAX_BYTES) {
-      setAiDocumentError("That file is too large — PDF, DOCX, or images up to 10MB.");
-      return;
-    }
-    setAiDocumentError(null);
-    setAiDocumentFile(file);
-  }
-
   async function handleGenerateCourse() {
-    if (aiGenerating) return; // guards against a duplicate submission from a double click
-    if (!hasVisibleText(aiPrompt) && !aiDocumentFile) {
-      setAiGenerateError("Describe the course or upload a document before generating.");
+    if (aiWizard.generating) return; // guards against a duplicate submission from a double click
+    if (!canGenerate(aiWizard.answers)) {
+      aiWizard.setGenerateError("Fill in the required Essentials and Experience Design fields before generating.");
       return;
     }
     if (!subdomain) return; // unreachable — the entry point is hidden whenever supportsAiGeneration is false
 
-    setAiGenerateError(null);
-    setAiGenerating(true);
+    aiWizard.setGenerateError(null);
+    aiWizard.setGenerating(true);
     try {
-      const { courseId } = await generateCourseFromAi({ subdomain, prompt: aiPrompt, documentFile: aiDocumentFile });
+      const prompt = buildPromptFromAnswers(aiWizard.answers);
+      const videoMode = videoConfigured && aiWizard.answers.format === "Video-based course";
+      const interactiveMode = aiWizard.answers.format === "Interactive course";
+      const scenarioMode = aiWizard.answers.format === "Scenario-based course";
+      const { courseId } = await generateCourseFromAi({ subdomain, prompt, documentFile: aiWizard.documentFile, videoMode, interactiveMode, scenarioMode });
       if (!isMountedRef.current) return;
-      setAiPrompt("");
-      setAiDocumentFile(null);
+      aiWizard.reset();
       setAiModalOpen(false);
       router.push(`${editorBasePath}/${courseId}/edit`);
     } catch (err) {
       if (!isMountedRef.current) return;
-      setAiGenerateError((err as Error).message);
+      aiWizard.setGenerateError((err as Error).message);
     } finally {
-      if (isMountedRef.current) setAiGenerating(false);
+      if (isMountedRef.current) aiWizard.setGenerating(false);
     }
   }
 
@@ -234,14 +222,9 @@ export default function CreateCourseMenu({
                 title={type.title}
                 description={type.description}
                 selected={selectedType === type.id}
-                onClick={() => setSelectedType(type.id)}
+                onClick={() => selectType(type.id)}
               />
             ))}
-          </div>
-          <div className="mt-6 flex justify-end">
-            <Button onClick={handleContinue} disabled={!selectedType}>
-              Continue
-            </Button>
           </div>
         </div>
       </Modal>
@@ -265,7 +248,7 @@ export default function CreateCourseMenu({
                 title="Generate with AI"
                 description="Create a course draft with the power of AI"
                 selected={selectedCourseMethod === "ai"}
-                onClick={() => setSelectedCourseMethod("ai")}
+                onClick={() => selectCourseMethod("ai")}
               />
             )}
             <ContentTypeCard
@@ -274,7 +257,7 @@ export default function CreateCourseMenu({
               title="Create manually"
               description="Set up course details, then build your curriculum"
               selected={selectedCourseMethod === "manual"}
-              onClick={() => setSelectedCourseMethod("manual")}
+              onClick={() => selectCourseMethod("manual")}
             />
             {api.supportsScormImport && (
               <ContentTypeCard
@@ -283,137 +266,24 @@ export default function CreateCourseMenu({
                 title="Upload a SCORM package"
                 description="Import a SCORM package as your starting content"
                 selected={selectedCourseMethod === "scorm"}
-                onClick={() => setSelectedCourseMethod("scorm")}
+                onClick={() => selectCourseMethod("scorm")}
               />
             )}
-          </div>
-          <div className="mt-6 flex justify-end">
-            <Button onClick={handleCourseMethodContinue} disabled={!selectedCourseMethod}>
-              Continue
-            </Button>
           </div>
         </div>
       </Modal>
 
-      <Modal
+      <AiCourseWizardModal
         open={aiModalOpen}
         onClose={() => setAiModalOpen(false)}
         onBack={() => {
           setAiModalOpen(false);
           setCourseMethodModalOpen(true);
         }}
-        title="AI-Assisted Generation"
-        titleIcon={
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-            <Sparkles className="h-4 w-4" />
-          </span>
-        }
-        size="lg"
-      >
-        <div className="flex min-h-[420px] flex-col">
-          <div className="flex-1 flex flex-col gap-4">
-            <p className="text-sm text-secondary">
-              Upload a syllabus document or provide a detailed description of the course you want, and our AI will draft the course
-              structure, modules, and quizzes for you to review.
-            </p>
-
-            {aiGenerateError && <p className="banner-error">{aiGenerateError}</p>}
-
-            <div>
-              <label className="field-label" htmlFor="ai-course-prompt">
-                Describe your course
-              </label>
-              <RichTextEditor
-                id="ai-course-prompt"
-                defaultValue={aiPrompt}
-                onChange={setAiPrompt}
-                placeholder="Describe the course goals, audience, and topics you want covered…"
-                readOnly={aiGenerating}
-              />
-            </div>
-
-            <div>
-              <label className="field-label" htmlFor="ai-course-document">
-                Or upload document containing description
-              </label>
-              <input
-                id="ai-course-document"
-                type="file"
-                accept={AI_DOCUMENT_ACCEPT}
-                className="hidden"
-                disabled={aiGenerating}
-                onChange={(e) => {
-                  handleAiDocumentSelected(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-              {aiDocumentError && <p className="field-error mb-1.5">{aiDocumentError}</p>}
-              {aiDocumentFile ? (
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-slate-50 px-3 py-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <FileUp className="h-4 w-4 shrink-0 text-secondary" />
-                    <span className="truncate text-sm text-primary">{aiDocumentFile.name}</span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Remove document"
-                    disabled={aiGenerating}
-                    onClick={() => {
-                      setAiDocumentFile(null);
-                      setAiDocumentError(null);
-                    }}
-                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-secondary hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : (
-                <label
-                  htmlFor="ai-course-document"
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (!aiGenerating) handleAiDocumentSelected(e.dataTransfer.files?.[0]);
-                  }}
-                  className={`flex w-full items-center gap-3 rounded-lg border border-dashed border-border bg-slate-50 px-4 py-3 text-left ${
-                    aiGenerating ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-slate-100"
-                  }`}
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border text-secondary">
-                    <FileUp className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm text-secondary">
-                      <span className="font-semibold underline">Click to upload</span> or drag and drop
-                    </span>
-                    <span className="block text-xs text-muted">PDF, DOCX, or images up to 10MB</span>
-                  </span>
-                </label>
-              )}
-            </div>
-
-            {aiGenerating ? (
-              <div className="banner-info flex items-center gap-3">
-                <span className="btn-spinner shrink-0 text-sky-600" aria-hidden="true" />
-                <p>
-                  <span className="font-semibold">Generating your course</span> — this can take a little while. Feel
-                  free to close this; we&apos;ll take you to it once it&apos;s ready.
-                </p>
-              </div>
-            ) : (
-              <p className="text-xs text-muted">
-                We&apos;ll draft a starting structure for you to review, edit, and publish — nothing goes live until you do.
-              </p>
-            )}
-          </div>
-
-          <div className="mt-6 flex justify-end">
-            <Button onClick={handleGenerateCourse} isLoading={aiGenerating} disabled={aiGenerating || (!hasVisibleText(aiPrompt) && !aiDocumentFile)}>
-              Generate course
-            </Button>
-          </div>
-        </div>
-      </Modal>
+        wizard={aiWizard}
+        onGenerate={handleGenerateCourse}
+        videoConfigured={videoConfigured}
+      />
 
       <Modal open={comingSoonType !== null} onClose={() => setComingSoonType(null)} title="Coming soon">
         <p className="text-sm text-secondary">

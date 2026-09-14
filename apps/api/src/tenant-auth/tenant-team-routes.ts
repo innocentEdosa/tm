@@ -3,7 +3,7 @@ import type { Pool } from "pg";
 import { alias } from "drizzle-orm/pg-core";
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { requireTenantUserSession } from "./require-tenant-user-session";
-import { requireAnyPermission } from "../permissions/require-permission";
+import { requireAnyPermission, userHasAnyPermission } from "../permissions/require-permission";
 import { resolveTeamVisibilityScope } from "./team-visibility";
 import { roleExists, departmentIsActive, isDepartmentLeader, findRoleByName, findDepartmentByName } from "./team-write-validation";
 import { collectSubtreeIds } from "../departments/department-hierarchy";
@@ -13,6 +13,8 @@ import { departments } from "../db/schema/departments";
 import { permissions } from "../db/schema/permissions";
 import { tenants } from "../db/schema/tenants";
 import { teamImportJobs } from "../db/schema/team-import";
+import { fileAttachments } from "../db/schema/file-attachments";
+import * as storage from "../storage/storage";
 import { getFormFields } from "../custom-fields/field-key-uniqueness";
 import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fields/save-values";
 import { withTenantConnection } from "../db/with-tenant-connection";
@@ -136,10 +138,42 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
         .limit(pageSize)
         .offset((page - 1) * pageSize);
 
+      // Same "newest ready attachment per entity" batch resolution `toResponseRows` (course list)
+      // uses for course images — every member's row on this list shows whatever picture their own
+      // fullscreen profile page would show.
+      const memberIds = rows.map((r) => r.id);
+      const avatarAttachments =
+        memberIds.length > 0
+          ? await request.tenantDb
+              .select({ entityId: fileAttachments.entityId, kind: fileAttachments.kind, storageKey: fileAttachments.storageKey, url: fileAttachments.url })
+              .from(fileAttachments)
+              .where(and(eq(fileAttachments.entityType, "user_avatar"), inArray(fileAttachments.entityId, memberIds), eq(fileAttachments.status, "ready")))
+              .orderBy(desc(fileAttachments.createdAt))
+          : [];
+      const latestAvatarByUserId = new Map<string, { kind: string; storageKey: string | null; url: string | null }>();
+      for (const a of avatarAttachments) {
+        if (!latestAvatarByUserId.has(a.entityId)) {
+          latestAvatarByUserId.set(a.entityId, { kind: a.kind, storageKey: a.storageKey, url: a.url });
+        }
+      }
+      const avatarUrlByUserId = new Map<string, string>();
+      for (const [uid, avatar] of latestAvatarByUserId) {
+        if (avatar.kind === "link" && avatar.url) avatarUrlByUserId.set(uid, avatar.url);
+      }
+      const fileAvatarEntries = Array.from(latestAvatarByUserId.entries()).filter(([, a]) => a.kind === "file" && a.storageKey);
+      if (fileAvatarEntries.length > 0 && storage.isStorageConfigured()) {
+        await Promise.all(
+          fileAvatarEntries.map(async ([uid, a]) => {
+            avatarUrlByUserId.set(uid, await storage.createPresignedDownloadUrl(a.storageKey!));
+          }),
+        );
+      }
+
       const data = rows.map((row) => ({
         id: row.id,
         fullName: row.fullName,
         email: row.email,
+        avatarUrl: avatarUrlByUserId.get(row.id) ?? null,
         roleId: row.roleId,
         roleName: row.roleName,
         departmentId: row.departmentId,
@@ -151,6 +185,113 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       }));
 
       return { success: true, data, meta: { page, pageSize, total, reason: null } };
+    },
+  );
+
+  // GET /tenant/team/:userId — single-member fetch backing the fullscreen User Profile page.
+  // Self-view is always allowed (own profile via the header); viewing someone else's requires the
+  // same team-management/visibility grant `/settings/team` itself is gated behind.
+  fastify.get<{ Params: { userId: string } }>(
+    "/tenant/team/:userId",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      const { userId } = request.params;
+      if (userId !== request.user!.id) {
+        const allowed = await userHasAnyPermission(request.tenantDb, request.user!.id, [
+          "manage_team_members",
+          "team.edit",
+          "team.view.all",
+        ]);
+        if (!allowed) {
+          return reply.code(403).send({ success: false, message: "Forbidden" });
+        }
+      }
+
+      const [row] = await request.tenantDb
+        .select({
+          id: users.id,
+          fullName: users.fullName,
+          email: users.email,
+          mustChangePassword: users.mustChangePassword,
+          archivedAt: users.archivedAt,
+          departmentId: departments.id,
+          departmentName: departments.name,
+          roleId: roles.id,
+          roleName: roles.name,
+          invitedByName: inviter.fullName,
+          invitedAt: users.createdAt,
+        })
+        .from(users)
+        .leftJoin(departments, eq(departments.id, users.departmentId))
+        .innerJoin(userRoles, eq(userRoles.userId, users.id))
+        .innerJoin(roles, eq(roles.id, userRoles.roleId))
+        .leftJoin(inviter, eq(inviter.id, users.invitedBy))
+        .where(and(eq(users.id, userId), eq(users.tenantId, request.user!.tenantId)));
+
+      if (!row) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      // Same "newest ready attachment for this entity" resolution as course/course_author images
+      // (tenant-course-routes.ts, tenant-attachment-routes.ts) — one current avatar per user.
+      const [avatarAttachment] = await request.tenantDb
+        .select({ kind: fileAttachments.kind, storageKey: fileAttachments.storageKey, url: fileAttachments.url })
+        .from(fileAttachments)
+        .where(and(eq(fileAttachments.entityType, "user_avatar"), eq(fileAttachments.entityId, userId), eq(fileAttachments.status, "ready")))
+        .orderBy(desc(fileAttachments.createdAt))
+        .limit(1);
+      let avatarUrl: string | null = null;
+      if (avatarAttachment) {
+        if (avatarAttachment.kind === "link" && avatarAttachment.url) {
+          avatarUrl = avatarAttachment.url;
+        } else if (avatarAttachment.kind === "file" && avatarAttachment.storageKey && storage.isStorageConfigured()) {
+          avatarUrl = await storage.createPresignedDownloadUrl(avatarAttachment.storageKey);
+        }
+      }
+
+      return {
+        success: true,
+        data: {
+          id: row.id,
+          fullName: row.fullName,
+          email: row.email,
+          avatarUrl,
+          roleId: row.roleId,
+          roleName: row.roleName,
+          departmentId: row.departmentId,
+          departmentName: row.departmentName,
+          accountStatus: row.mustChangePassword ? "invited" : "active",
+          isArchived: row.archivedAt !== null,
+          invitedByName: row.invitedByName,
+          invitedAt: row.invitedAt,
+        },
+      };
+    },
+  );
+
+  // PUT /tenant/users/:userId/profile-fields — self-service edit for the fullscreen User Profile
+  // page's Phone/Address/LinkedIn fields. Deliberately NOT the generic `PUT
+  // /tenant/custom-field-values` (tenant-form-routes.ts) — that route validates every non-system
+  // field on the "member" form, so a tenant with an older, never-backfilled required field (e.g.
+  // "Employee ID" on a pre-existing account) would block this save on a field the caller never
+  // touched. Validates and writes only the fields actually submitted.
+  fastify.put<{ Params: { userId: string }; Body: Record<string, unknown> }>(
+    "/tenant/users/:userId/profile-fields",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      const { userId } = request.params;
+      if (userId !== request.user!.id) {
+        return reply.code(403).send({ success: false, message: "You can only edit your own profile." });
+      }
+      const values = request.body ?? {};
+      const allFields = await getFormFields(request.tenantDb, "member");
+      const submittedFields = allFields.filter((f) => Object.prototype.hasOwnProperty.call(values, f.fieldKey));
+      const errors = validateCustomFieldValues(values, submittedFields);
+      if (errors.length > 0) {
+        return reply.code(422).send({ success: false, errors });
+      }
+      await writeCustomFieldValues(request.tenantDb, request.user!.tenantId, "member", userId, values, submittedFields);
+      return reply.code(200).send({ success: true });
     },
   );
 
