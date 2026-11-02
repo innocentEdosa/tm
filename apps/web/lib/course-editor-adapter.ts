@@ -208,6 +208,10 @@ export interface CourseEditorApi {
    * multipart session, if any, and deleting the attachment row) — the content item itself is left
    * untouched, ready for a different file to be picked. */
   abortVideoUpload?(attachmentId: string): Promise<void>;
+  /** Only called when `supportsVideoUpload` is true. Mints a short-lived presigned GET for an
+   * already-uploaded video attachment so the authoring form can actually preview it (same
+   * `/attachments/:id/download-url` route the learner-side player and `openAttachment` use). */
+  getAttachmentDownloadUrl?(attachmentId: string): Promise<string>;
 }
 
 export { uploadFileToPresignedUrl };
@@ -396,6 +400,10 @@ export function tenantCourseEditorApi(subdomain: string): CourseEditorApi {
     },
     async abortVideoUpload(attachmentId) {
       await tenantFetch(`/attachments/${attachmentId}/video/abort`, { method: "POST", subdomain });
+    },
+    async getAttachmentDownloadUrl(attachmentId) {
+      const { data } = await tenantFetch<{ data: { downloadUrl: string } }>(`/attachments/${attachmentId}/download-url`, { subdomain });
+      return data.downloadUrl;
     },
   };
 }

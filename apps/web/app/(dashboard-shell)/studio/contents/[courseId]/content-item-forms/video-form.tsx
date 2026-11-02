@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, Circle, Film, Monitor, Play, RotateCw, Square, Upload, Video as VideoIcon, X } from "lucide-react";
 import { Card, Input, Button } from "@tm/ui";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
+import type { CourseEditorApi } from "@/lib/course-editor-adapter";
 import { uploadVideoFile, UploadCancelledError } from "@/lib/video-upload";
 import { useScreenRecording } from "@/lib/screen-recording";
 import { useVideoRecording } from "@/lib/video-recording";
@@ -48,6 +49,20 @@ function RecordedFilePreview({ file }: { file: File }) {
   const url = useMemo(() => URL.createObjectURL(file), [file]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   return <video src={url} controls className="w-full rounded-lg bg-black" />;
+}
+
+/** Playback preview of an already-uploaded video attachment — mirrors the course player's own
+ * `UploadedVideoEmbed`: the admin picks/confirms a file, it lands in R2, but until now nothing in
+ * this form ever fetched it back, so there was no way to confirm the upload actually plays. */
+function UploadedFilePreview({ api, attachmentId }: { api: CourseEditorApi; attachmentId: string }) {
+  const { data: downloadUrl, error } = useQuery({
+    queryKey: ["video-attachment-download-url", attachmentId],
+    queryFn: () => api.getAttachmentDownloadUrl!(attachmentId),
+  });
+
+  if (error) return <p className="text-sm text-secondary">Unable to load a preview — the video was still uploaded.</p>;
+  if (!downloadUrl) return <div className="flex aspect-video w-full items-center justify-center rounded-lg bg-black text-sm text-slate-400">Loading preview…</div>;
+  return <video src={downloadUrl} controls className="w-full rounded-lg bg-black" />;
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -301,6 +316,7 @@ export default function VideoForm({
 
           {uploadState === "uploaded" && (
             <div className="flex flex-col gap-2">
+              {videoAttachmentId && api.getAttachmentDownloadUrl && <UploadedFilePreview api={api} attachmentId={videoAttachmentId} />}
               <div className="surface-card flex items-center justify-between rounded-lg! px-3! py-2!">
                 <span className="flex min-w-0 items-center gap-2 text-sm text-primary">
                   <Film className="h-4 w-4 shrink-0 text-secondary" />
