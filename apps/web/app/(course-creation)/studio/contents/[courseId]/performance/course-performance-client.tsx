@@ -43,7 +43,7 @@ function CoursePerformanceInner({
           left edge, Draft/Preview pinned to the true right edge, title in a centered, capped middle
           column — so this page reads as the same fullscreen editor chrome, just without a step row. */}
       <div className="sticky top-0 z-20 shrink-0 border-b border-border bg-white">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)] items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)] items-start">
           <div className="flex items-center py-4 pl-6">
             <button
               type="button"

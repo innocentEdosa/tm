@@ -301,7 +301,7 @@ export default function RolesSettingsClient({ subdomain }: { subdomain: string }
   }
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader
           title="Roles"
@@ -321,6 +321,7 @@ export default function RolesSettingsClient({ subdomain }: { subdomain: string }
         ) : roles.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">No roles yet.</div>
         ) : (
+          <div className="table-scroll">
           <table className="min-w-full divide-y divide-border text-sm">
             <thead className="bg-slate-50">
               <tr>
@@ -366,6 +367,7 @@ export default function RolesSettingsClient({ subdomain }: { subdomain: string }
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 

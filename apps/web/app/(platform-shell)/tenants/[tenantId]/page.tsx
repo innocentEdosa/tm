@@ -15,6 +15,8 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import type { ApiResponse } from "@tm/types";
 import { Badge, Button, Input, Modal, Pagination } from "@tm/ui";
+import BulkImportModal from "@/app/_shared/team-bulk-import-modal";
+import { startTenantBulkImport, pollTenantBulkImportJob } from "@/lib/platform-team-bulk-import";
 
 const API_BASE = "/platform-api";
 const PAGE_SIZE = 25;
@@ -293,6 +295,11 @@ export default function TenantConsolePage() {
   const [resetResult, setResetResult] = useState<{ member: MemberRow; password: string } | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
+  // Bulk-upload members from the Tenant Console, same capability a tenant admin already has from
+  // Settings → Team — reuses the exact same multi-step modal (`app/_shared/team-bulk-import-modal.tsx`)
+  // via `lib/platform-team-bulk-import.ts`'s Super-Admin-session-authenticated network calls.
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+
   // Super Admin Add Member spec (021)
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [addMemberForm, setAddMemberForm] = useState({
@@ -502,7 +509,9 @@ export default function TenantConsolePage() {
       const json = (await res.json()) as ApiResponse<FieldRow[]>;
       return json.data ?? [];
     },
-    enabled: !!editMemberTarget,
+    // Also needed (unconditionally once open) by the bulk-import modal's own column-mapping step —
+    // same query, same cache entry, just a second trigger for `enabled` alongside Edit Member's.
+    enabled: !!editMemberTarget || bulkImportOpen,
   });
 
   useEffect(() => {
@@ -1061,6 +1070,9 @@ export default function TenantConsolePage() {
                 setMemberPage(1);
               }}
             />
+            <Button type="button" variant="secondary" onClick={() => setBulkImportOpen(true)}>
+              Import CSV
+            </Button>
             <Button type="button" onClick={openAddMember}>
               Add Member
             </Button>
@@ -1298,6 +1310,19 @@ export default function TenantConsolePage() {
           </div>
         )}
       </Modal>
+
+      <BulkImportModal
+        open={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+        api={{
+          start: (rows) => startTenantBulkImport(tenantId, rows),
+          poll: (jobId, onUpdate) => pollTenantBulkImportJob(tenantId, jobId, onUpdate),
+        }}
+        tenantCustomFields={(editMemberFieldsQuery.data ?? [])
+          .filter((f) => !f.isSystem)
+          .map((f) => ({ fieldKey: f.fieldKey, label: f.label, fieldType: f.fieldType, isRequired: f.isRequired }))}
+        onImported={loadMembers}
+      />
 
       <Modal open={addMemberOpen} onClose={() => setAddMemberOpen(false)} title="Add Member">
         <div className="space-y-4">

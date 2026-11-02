@@ -11,6 +11,10 @@ import { users } from "./users";
  * and `course_author` (author profile image) were added alongside the course-authoring wiring pass;
  * `user_avatar` (a tenant user's own profile picture, User Profile page) mirrors `course_author`'s
  * exact upload/resolve pattern -- one current image per entity, replacing rather than accumulating.
+ * `content_item_image` (a standalone assessment's own cover image, Assessment Builder Details tab)
+ * mirrors that same pattern too, kept as its own entity type rather than folded into `content_item`
+ * (which already accumulates unrelated per-question media/lesson resources on the same entity id — a
+ * shared type would make "the one current cover image" ambiguous among those).
  *
  * `kind` distinguishes a real uploaded file (`storageKey`/`contentType`/`sizeBytes` populated, `url`
  * null) from a plain external link (`url` populated, storage columns null) — a lesson resource can be
@@ -66,7 +70,7 @@ export const fileAttachments = pgTable(
       table.entityType,
       table.entityId,
     ),
-    check("file_attachments_entity_type_check", sql`${table.entityType} in ('content_item', 'course', 'course_author', 'user_avatar')`),
+    check("file_attachments_entity_type_check", sql`${table.entityType} in ('content_item', 'course', 'course_author', 'user_avatar', 'content_item_image')`),
     check("file_attachments_kind_check", sql`${table.kind} in ('file', 'link')`),
     check("file_attachments_status_check", sql`${table.status} in ('pending', 'ready')`),
     check(

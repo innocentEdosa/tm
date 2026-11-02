@@ -198,7 +198,8 @@ export default function LearnersTab({ courseId, courseName }: { courseId: string
             </div>
           ) : (
             <>
-              <table className="w-full table-fixed divide-y divide-border text-sm">
+              <div className="table-scroll">
+              <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
                 <colgroup>
                   <col className="w-[44%]" />
                   <col className="w-[36%]" />
@@ -240,6 +241,7 @@ export default function LearnersTab({ courseId, courseName }: { courseId: string
                   ))}
                 </tbody>
               </table>
+              </div>
 
               {totalPages > 1 && (
                 <div className="mt-4 flex items-center justify-between">

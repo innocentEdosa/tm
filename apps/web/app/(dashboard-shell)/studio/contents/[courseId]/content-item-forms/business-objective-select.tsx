@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Target, X, Search } from "lucide-react";
+import { Input } from "@tm/ui";
 import { useSubdomain } from "@/lib/subdomain-context";
 import { fetchBusinessObjectiveOptions } from "@/lib/quiz-api-client";
 
@@ -65,21 +66,18 @@ export default function BusinessObjectiveSelect({
 
   return (
     <div className="relative">
-      <div className="relative">
-        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-disabled" />
-        <input
-          type="text"
-          disabled={disabled}
-          className="field-input pl-10"
-          placeholder="Search business objectives…"
-          value={query}
-          onFocus={() => setIsOpen(true)}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setIsOpen(true);
-          }}
-        />
-      </div>
+      <Input
+        type="text"
+        disabled={disabled}
+        prefixIcon={<Search className="h-4 w-4" aria-hidden="true" />}
+        placeholder="Search business objectives…"
+        value={query}
+        onFocus={() => setIsOpen(true)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setIsOpen(true);
+        }}
+      />
       {isOpen && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setIsOpen(false)} />

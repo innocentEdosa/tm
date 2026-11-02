@@ -201,6 +201,7 @@ export interface StandaloneAssessmentRow {
   status: "draft" | "published" | "archived";
   businessObjectiveId: string | null;
   questionCount: number;
+  imageUrl: string | null;
   createdBy: { id: string; fullName: string } | null;
   createdAt: string;
   updatedBy: { id: string; fullName: string } | null;

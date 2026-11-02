@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ChevronLeft, ChevronRight, File as FileIcon, Link as LinkIcon, Star, X } from "lucide-react";
-import { Button } from "@tm/ui";
+import { CheckCircle2, ChevronLeft, ChevronRight, File as FileIcon, Link as LinkIcon, ListChecks, Star, X } from "lucide-react";
+import { Button, Drawer } from "@tm/ui";
 import { tenantFetch, openAttachment } from "@/lib/tenant-api-client";
 import { SubdomainProvider, useSubdomain } from "@/lib/subdomain-context";
 import { flattenCourseOutline, type Course, type Curriculum, type Attachment, type ContentItem, type CourseReview } from "@/lib/course-api-types";
@@ -61,6 +61,12 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
   const queryClient = useQueryClient();
   const [activeItemId, setActiveItemId] = useState<string | null>(initialContentItemId);
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
+  // Mobile-First Adaptation: the "Course content" aside below (`hidden ... lg:block`) has no other
+  // way to reach it under 1024px — this drives a `Drawer` holding the exact same `PlayerSidebar`
+  // instead, opened from a header button that's itself only shown below that width (`lg:hidden`).
+  // At >=1024px nothing here changes: the toggle is never rendered and the aside is unconditionally
+  // visible exactly as it already was.
+  const [contentDrawerOpen, setContentDrawerOpen] = useState(false);
   const markedInProgressRef = useRef<Set<string>>(new Set());
 
   const reviewTarget: ReviewTarget = { type: "course", id: courseId };
@@ -198,14 +204,44 @@ function CoursePlayerInner({ courseId, initialContentItemId }: { courseId: strin
             className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-secondary hover:bg-slate-100 hover:text-primary"
           >
             <Star className="h-4 w-4" />
-            {myReviewQuery.data ? "Update your rating" : "Leave a rating"}
+            <span className="hidden sm:inline">{myReviewQuery.data ? "Update your rating" : "Leave a rating"}</span>
           </button>
           <div className="hidden h-1.5 w-32 overflow-hidden rounded-full bg-slate-200 sm:block">
             <div className="h-full rounded-full bg-cta transition-all" style={{ width: `${percent}%` }} />
           </div>
           <span className="text-xs font-medium text-secondary">{percent}% complete</span>
+          {/* Only reachable control for "Course content" below 1024px — the real sidebar (further
+             down) is `hidden ... lg:block`, so this is the only way in on mobile/tablet. */}
+          <button
+            type="button"
+            onClick={() => setContentDrawerOpen(true)}
+            aria-label="Course content"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-secondary hover:bg-slate-100 hover:text-primary lg:hidden"
+          >
+            <ListChecks className="h-4.5 w-4.5" />
+          </button>
         </div>
       </header>
+
+      <Drawer
+        open={contentDrawerOpen}
+        onClose={() => setContentDrawerOpen(false)}
+        title="Course content"
+      >
+        <p className="-mt-2 mb-4 text-xs text-muted">
+          {completedItems} / {totalItems} complete
+        </p>
+        <PlayerSidebar
+          curriculum={curriculumQuery.data}
+          activeItemId={activeItemId}
+          progressByItemId={progressByItemId}
+          onSelectItem={(item) => {
+            setActiveItemId(item.id);
+            setContentDrawerOpen(false);
+          }}
+          onToggleComplete={toggleComplete}
+        />
+      </Drawer>
 
       <LeaveRatingModal
         open={ratingModalOpen}

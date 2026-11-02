@@ -41,6 +41,9 @@ export const tnaExercises = pgTable(
     // role/user rows in `tna_exercise_targets` still apply on top of this (e.g. an exercise can
     // target "all departments" plus a specific extra role).
     targetsAllDepartments: boolean("targets_all_departments").notNull().default(false),
+    // When true, every targeted department also covers its sub-departments (the whole subtree, via
+    // `collectSubtreeIds`) — one "Operations" target reaches its child departments' managers too.
+    includeSubdepartments: boolean("include_subdepartments").notNull().default(false),
     createdByUserId: uuid("created_by_user_id").references((): AnyPgColumn => users.id, {
       onDelete: "set null",
     }),

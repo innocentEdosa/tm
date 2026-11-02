@@ -51,7 +51,11 @@ export type CreateTeamMemberResult =
  */
 export async function createTeamMember(
   tenantDb: Db,
-  ctx: { tenantId: string; invitedByUserId: string },
+  // `invitedByUserId` is `null` for a Super Admin Tenant Console bulk import
+  // (super-admin-tenant-console/bulk-import-tenant-members.ts) — a Super Admin has no tenant-scoped
+  // `users.id` to attribute it to, the same gap `add-tenant-member.ts` already works around for a
+  // single add (`invitedBy: null`). `users.invited_by` is itself nullable for exactly this reason.
+  ctx: { tenantId: string; invitedByUserId: string | null },
   input: CreateTeamMemberInput,
 ): Promise<CreateTeamMemberResult> {
   // Spec 013 (Add/Edit Team Member), research.md §1 — validated before any write: a bad roleId used

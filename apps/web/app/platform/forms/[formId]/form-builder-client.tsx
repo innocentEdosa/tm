@@ -1372,7 +1372,7 @@ export function FormBuilderClient({ formId }: { formId: string }) {
             />
           )}
           {supportsIconSlots(fieldForm.fieldType) && (
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <IconPicker
                 label="Prefix icon (optional)"
                 value={fieldForm.prefixIcon || null}

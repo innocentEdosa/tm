@@ -220,7 +220,7 @@ export default function VideoForm({
         />
 
         <SectionHeading>How would you like to add this video?</SectionHeading>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <VideoMethodCard icon={<Play className="h-6 w-6" />} label="Use a video URL" onClick={() => pickMethod("url")} />
           {api.supportsVideoUpload && <VideoMethodCard icon={<Upload className="h-6 w-6" />} label="Upload a file" onClick={() => pickMethod("upload")} />}
           {api.supportsVideoUpload && videoRecording.state !== "unsupported" && (

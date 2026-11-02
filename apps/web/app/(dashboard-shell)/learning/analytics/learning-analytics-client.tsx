@@ -180,7 +180,7 @@ export default function LearningAnalyticsClient({ subdomain }: { subdomain: stri
     !!data && (data.courses.assignedCount > 0 || data.assessments.attemptedCount > 0 || data.participation.totalLearningTimeSeconds > 0);
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <PageHeader title="My Learning Analytics" subtitle="Your own courses, assessment scores, and participation — visible only to you." />
 
       {analyticsQuery.isPending ? (

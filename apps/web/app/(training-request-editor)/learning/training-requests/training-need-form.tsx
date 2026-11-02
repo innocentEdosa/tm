@@ -15,9 +15,9 @@ import { createContext, useContext, useEffect, useRef, useState, type ComponentT
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
-import { PageHeader, Card, Badge, Button, Input } from "@tm/ui";
+import { Card, Badge, Button, Input } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps, type FormRendererHandle } from "@tm/form-builder";
-import { STATUS_LABEL, STATUS_BADGE_VARIANT, type TrainingNeedStatus } from "./status";
+import { STATUS_LABEL, STATUS_BADGE_VARIANT, type TrainingNeedStatus } from "@/app/(dashboard-shell)/learning/training-requests/status";
 
 const API_BASE = "/tenant-api/tenant";
 
@@ -295,70 +295,46 @@ export default function TrainingNeedForm({
 
   if (isEditing && loading) {
     return (
-      <main className="px-8 py-8">
+      <div className="flex min-h-screen items-center justify-center">
         <div className="p-8 text-center text-sm text-slate-500">Loading…</div>
-      </main>
+      </div>
     );
   }
 
-  return (
-    <main className="mx-auto max-w-3xl px-8 py-8">
-      <button
-        type="button"
-        className="mb-4 flex cursor-pointer items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-primary"
-        onClick={() => router.push("/learning/training-requests")}
-      >
-        <ArrowLeft className="h-4 w-4" />
-        Training Requests
-      </button>
+  function backToList() {
+    router.push("/learning/training-requests");
+  }
 
-      <div className="flex items-start justify-between gap-3">
+  function backToDetail() {
+    router.push(isEditing ? `/learning/training-requests/${trainingNeedId}` : "/learning/training-requests");
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-50">
+      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-white px-8 py-4">
         <div className="flex items-center gap-3">
-          <PageHeader
-            title={isEditing ? "Edit training request" : "New training request"}
-            subtitle={
-              isEditing
-                ? (departmentName ?? undefined)
-                : canManageAll
-                  ? "Create a training request for any department."
-                  : "Create a training request for your department."
-            }
-          />
+          <button
+            type="button"
+            aria-label="Back"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-50 hover:text-primary"
+            onClick={backToDetail}
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <h1 className="shell-page-header-title text-xl">{isEditing ? "Edit training request" : "Create training request"}</h1>
           {isEditing && <Badge variant={STATUS_BADGE_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>}
         </div>
-        <Button
-          variant="secondary"
-          onClick={() => router.push(isEditing ? `/learning/training-requests/${trainingNeedId}` : "/learning/training-requests")}
-        >
-          Cancel
-        </Button>
-      </div>
-
-      <Card className="mt-6 p-6">
-        {formError && <div className="banner-error mb-4">{formError}</div>}
-
-        <TnaFieldContext.Provider value={tnaFieldContextValue}>
-          <FormRenderer
-            ref={formRendererRef}
-            form={effectiveForm}
-            values={rendererValues}
-            onChange={handleFieldChange}
-            onSubmit={() => {}}
-            errors={customFieldErrors}
-            fieldRenderers={TNA_FIELD_RENDERERS}
-            hideActions
-            subdomain={subdomain}
-          />
-        </TnaFieldContext.Provider>
-
-        <div className="mt-8 flex justify-end gap-2 border-t border-border pt-6">
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={backToList}>
+            Cancel
+          </Button>
           {status === "draft" ? (
             <>
               <Button variant="secondary" isLoading={saveMutation.isPending} onClick={() => handleSave()}>
                 Save as draft
               </Button>
               <Button isLoading={saveMutation.isPending} onClick={() => handleSave("submitted")}>
-                Submit
+                {isEditing ? "Submit" : "Create request"}
               </Button>
             </>
           ) : (
@@ -370,7 +346,28 @@ export default function TrainingNeedForm({
             </Button>
           )}
         </div>
-      </Card>
-    </main>
+      </header>
+
+      <main className="mx-auto w-full max-w-3xl px-8 py-8">
+        <Card className="space-y-5 p-6">
+          {isEditing && departmentName && <p className="text-sm text-secondary">{departmentName}</p>}
+          {formError && <div className="banner-error">{formError}</div>}
+
+          <TnaFieldContext.Provider value={tnaFieldContextValue}>
+            <FormRenderer
+              ref={formRendererRef}
+              form={effectiveForm}
+              values={rendererValues}
+              onChange={handleFieldChange}
+              onSubmit={() => {}}
+              errors={customFieldErrors}
+              fieldRenderers={TNA_FIELD_RENDERERS}
+              hideActions
+              subdomain={subdomain}
+            />
+          </TnaFieldContext.Provider>
+        </Card>
+      </main>
+    </div>
   );
 }

@@ -245,3 +245,47 @@ export function buildTnaAssignmentEmail(input: TnaAssignmentEmailInput): EmailTe
 
   return { subject: `Action needed: ${input.exerciseTitle}`, text, html };
 }
+
+
+export interface TnaRevisionEmailInput {
+  exerciseTitle: string;
+  endDate: string;
+  note: string;
+  respondUrl: string;
+}
+
+/** Sent when an approver or HR sends a submitted TNA response back to its author for changes. Carries
+ * a fresh no-login link (the previous one is retired when the revision is requested). */
+export function buildTnaRevisionEmail(input: TnaRevisionEmailInput): EmailTemplateResult {
+  const heading = `Changes requested on your Training Needs Analysis response: ${input.exerciseTitle}`;
+  const blocks: EmailBlock[] = [
+    paragraph(
+      `A reviewer asked you to revise your response to <strong>${escapeHtml(input.exerciseTitle)}</strong>. It is due by <strong>${escapeHtml(input.endDate)}</strong>.`,
+    ),
+    paragraph(`<strong>Their note:</strong> ${escapeHtml(input.note)}`),
+    ctaButton(input.respondUrl, "Revise your response"),
+  ];
+  const { html, text } = renderShell(heading, blocks, "Your previous answers are saved — update what's needed and submit again.");
+  return { subject: `Changes requested: ${input.exerciseTitle}`, text, html };
+}
+
+export interface TnaReminderEmailInput {
+  exerciseTitle: string;
+  endDate: string;
+  /** Only changes the wording. */
+  kind: "due_soon" | "due_today";
+  respondUrl: string;
+}
+
+/** Scheduled reminder to a participant who still hasn't submitted. The link is the in-app page (login
+ * required): the no-login link's raw token is never stored, so it can't be repeated here. */
+export function buildTnaReminderEmail(input: TnaReminderEmailInput): EmailTemplateResult {
+  const when = input.kind === "due_today" ? "is due <strong>today</strong>" : `is due on <strong>${escapeHtml(input.endDate)}</strong>`;
+  const heading = input.kind === "due_today" ? `Due today: ${input.exerciseTitle}` : `Reminder: ${input.exerciseTitle}`;
+  const blocks: EmailBlock[] = [
+    paragraph(`Your Training Needs Analysis <strong>${escapeHtml(input.exerciseTitle)}</strong> ${when}, and we haven't received your response yet.`),
+    ctaButton(input.respondUrl, "Complete Training Needs Analysis"),
+  ];
+  const { html, text } = renderShell(heading, blocks, "You can save your progress and come back before the deadline. You can also use the link in your original invitation email.");
+  return { subject: heading, text, html };
+}

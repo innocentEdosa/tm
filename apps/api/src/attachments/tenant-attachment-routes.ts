@@ -139,16 +139,32 @@ async function resolveReusableSourceFile(
  * Trusts its caller to have already checked permission — this function has no `request`/user context
  * of its own to check against. A `link`-kind row has no `storageKey` (nothing was ever uploaded to R2
  * for it) — only `file`-kind rows need a `deleteObject` call.
+ *
+ * `excludeId`, when given, skips one row — for a "reuse an existing file as this entity's own image"
+ * flow that inserts the new row *before* calling this (see the `.../image/reuse` routes below): the
+ * new row may legitimately share its `storage_key` with the very old row(s) being cleaned up here
+ * (reusing the entity's OWN current image, which naturally appears in its own "recent files" list) —
+ * without the exclusion, deleting the old row first would leave nothing referencing that key yet,
+ * `deleteObjectIfUnreferenced` would delete the R2 object, and the new row just inserted would point
+ * at a now-dead key. Insert-then-delete-excluding-the-new-row instead means the check always sees the
+ * new row as a live reference when the key is shared, and the object survives.
  */
 export async function deleteAllAttachmentsForEntity(
   tenantDb: Db,
   entityType: string,
   entityId: string,
+  excludeId?: string,
 ): Promise<void> {
   const rows = await tenantDb
     .select({ id: fileAttachments.id, storageKey: fileAttachments.storageKey, multipartUploadId: fileAttachments.multipartUploadId })
     .from(fileAttachments)
-    .where(and(eq(fileAttachments.entityType, entityType), eq(fileAttachments.entityId, entityId)));
+    .where(
+      and(
+        eq(fileAttachments.entityType, entityType),
+        eq(fileAttachments.entityId, entityId),
+        ...(excludeId ? [sql`${fileAttachments.id} != ${excludeId}`] : []),
+      ),
+    );
 
   if (rows.length === 0) return;
 
@@ -166,26 +182,37 @@ export async function deleteAllAttachmentsForEntity(
 
 /** Shared by both this file's own routes and the video upload routes (`tenant-video-upload-routes.ts`)
  * — resolving a content item's parent course is a plain `tenantDb` lookup with no route/request
- * context of its own. */
+ * context of its own. `type`/`status` are also selected so `revertCourseForAttachment` below can
+ * decide whether a *courseless* item (a standalone assessment, which has no parent course to revert)
+ * needs its own status reverted instead. */
 export async function resolveContentItem(tenantDb: Db, contentItemId: string) {
-  const [item] = await tenantDb.select({ id: contentItems.id, courseId: contentItems.courseId }).from(contentItems).where(eq(contentItems.id, contentItemId));
+  const [item] = await tenantDb
+    .select({ id: contentItems.id, courseId: contentItems.courseId, type: contentItems.type, status: contentItems.status })
+    .from(contentItems)
+    .where(eq(contentItems.id, contentItemId));
   return item ?? null;
 }
 
 /** Course Content Draft-Reversion, applied to the polymorphic `file_attachments` table — resolves
  * which course (if any) an attachment row belongs to and reverts it, covering both a course's own
  * image (`entityType: "course"`, `entityId` IS the courseId) and a lesson resource/image
- * (`entityType: "content_item"`, one lookup to its parent course). Every other `entityType`
- * (`course_author`, and the platform-side ones this route never touches) isn't course content, so
- * it's a no-op — the caller doesn't need to branch on `entityType` itself. Exported for reuse by the
- * video upload routes (uploading/replacing a lesson's video is exactly this same "attachment changed"
- * event). */
+ * (`entityType: "content_item"`, one lookup to its parent course). A *courseless* item — a standalone
+ * assessment's own question media or cover image — has no parent course to revert, so it reverts its
+ * own `status` instead (same "editing a published thing un-publishes it" rule, just applied to the
+ * item itself rather than a course). Every other `entityType` (`course_author`, and the platform-side
+ * ones this route never touches) isn't course content, so it's a no-op — the caller doesn't need to
+ * branch on `entityType` itself. Exported for reuse by the video upload routes (uploading/replacing a
+ * lesson's video is exactly this same "attachment changed" event). */
 export async function revertCourseForAttachment(tenantDb: Db, attachment: FileAttachmentRow): Promise<void> {
   if (attachment.entityType === "course") {
     await revertToDraftIfPublished(tenantDb, attachment.entityId);
-  } else if (attachment.entityType === "content_item") {
+  } else if (attachment.entityType === "content_item" || attachment.entityType === "content_item_image") {
     const item = await resolveContentItem(tenantDb, attachment.entityId);
-    if (item?.courseId) await revertToDraftIfPublished(tenantDb, item.courseId);
+    if (item?.courseId) {
+      await revertToDraftIfPublished(tenantDb, item.courseId);
+    } else if (item && item.type === "test" && item.status === "published") {
+      await tenantDb.update(contentItems).set({ status: "draft" }).where(eq(contentItems.id, item.id));
+    }
   }
 }
 
@@ -341,6 +368,120 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
 
       const uploadUrl = await storage.createPresignedUploadUrl(created.storageKey!, created.contentType!, created.sizeBytes!);
       return reply.code(201).send({ success: true, data: { id: created.id, uploadUrl } });
+    },
+  );
+
+  // POST /tenant/content-items/:contentItemId/image — Standalone Assessments' own cover-image upload
+  // (Assessment Builder Details tab), mirroring the course-image route above (`entity_type:
+  // "content_item_image"`, single current image, prior one deleted first). A distinct entity type from
+  // `content_item`'s own generic attachments (lesson resources, per-question media) — those accumulate
+  // and share the entity id, so "the one current cover image" needs its own slot to stay unambiguous.
+  fastify.post<{ Params: { contentItemId: string }; Body: { fileName?: string; contentType?: string; sizeBytes?: number } }>(
+    "/tenant/content-items/:contentItemId/image",
+    { preHandler: [requireTenantUserSession(), requirePermission("course.manage")] },
+    async (request, reply) => {
+      if (!storage.isStorageConfigured()) {
+        return reply.code(503).send({ success: false, message: "Storage is not configured" });
+      }
+      const { contentItemId } = request.params;
+      const body = request.body ?? {};
+      if (!body.fileName?.trim() || !body.contentType?.trim() || body.sizeBytes === undefined || body.sizeBytes <= 0) {
+        return reply.code(400).send({ success: false, message: "fileName, contentType, and a positive sizeBytes are required" });
+      }
+
+      const item = await resolveContentItem(request.tenantDb, contentItemId);
+      if (!item) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      const validation = validateAgainstAllowlist("content_item_image", body.contentType, body.sizeBytes);
+      if (validation.error) {
+        return reply.code(422).send({ success: false, message: validation.error });
+      }
+
+      await deleteAllAttachmentsForEntity(request.tenantDb, "content_item_image", contentItemId);
+
+      const attachmentId = randomUUID();
+      const tenantFolder = await resolveTenantStorageFolder(request.tenantDb, request.user!.tenantId);
+      const storageKey = `${tenantFolder}/content_item_image/${contentItemId}/${attachmentId}/${body.fileName.trim()}`;
+
+      const [created] = await request.tenantDb
+        .insert(fileAttachments)
+        .values({
+          id: attachmentId,
+          tenantId: request.user!.tenantId,
+          entityType: "content_item_image",
+          entityId: contentItemId,
+          kind: "file",
+          fileName: body.fileName.trim(),
+          contentType: body.contentType,
+          sizeBytes: body.sizeBytes,
+          storageKey,
+          status: "pending",
+          createdByUserId: request.user!.id,
+        })
+        .returning();
+
+      const uploadUrl = await storage.createPresignedUploadUrl(created.storageKey!, created.contentType!, created.sizeBytes!);
+      return reply.code(201).send({ success: true, data: { id: created.id, uploadUrl } });
+    },
+  );
+
+  // POST /tenant/content-items/:contentItemId/image/reuse — Assessment Builder's own "choose from
+  // existing files" picker, mirroring `POST /tenant/courses/:courseId/image/reuse`'s exact
+  // "delete any prior image first, single current image" behavior, minus the presigned-upload round
+  // trip. Re-validates against the `content_item_image` allowlist even though the source was already
+  // validated once at its original upload — it may have been uploaded under a more permissive
+  // allowlist (e.g. `content_item`'s own, which also allows PDF/video/audio).
+  fastify.post<{ Params: { contentItemId: string }; Body: { sourceAttachmentId?: string } }>(
+    "/tenant/content-items/:contentItemId/image/reuse",
+    { preHandler: [requireTenantUserSession(), requirePermission("course.manage")] },
+    async (request, reply) => {
+      const { contentItemId } = request.params;
+      const sourceAttachmentId = request.body?.sourceAttachmentId?.trim();
+      if (!sourceAttachmentId) {
+        return reply.code(400).send({ success: false, message: "sourceAttachmentId is required" });
+      }
+
+      const item = await resolveContentItem(request.tenantDb, contentItemId);
+      if (!item) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      const resolution = await resolveReusableSourceFile(request.tenantDb, request.user!.tenantId, sourceAttachmentId);
+      if (!resolution.ok) {
+        return reply.code(resolution.status).send({ success: false, message: resolution.message });
+      }
+      const { source } = resolution;
+
+      const validation = validateAgainstAllowlist("content_item_image", source.contentType!, source.sizeBytes!);
+      if (validation.error) {
+        return reply.code(422).send({ success: false, message: validation.error });
+      }
+
+      // Insert the new row BEFORE deleting the old one(s) — see `deleteAllAttachmentsForEntity`'s own
+      // `excludeId` doc comment. Reusing this entity's own current image (which naturally shows up in
+      // its own "recent files" strip) shares `source.storageKey` with the row about to be deleted;
+      // inserting first means that shared key is never briefly unreferenced.
+      const [created] = await request.tenantDb
+        .insert(fileAttachments)
+        .values({
+          tenantId: request.user!.tenantId,
+          entityType: "content_item_image",
+          entityId: contentItemId,
+          kind: "file",
+          fileName: source.fileName,
+          contentType: source.contentType,
+          sizeBytes: source.sizeBytes,
+          storageKey: source.storageKey,
+          status: "ready",
+          createdByUserId: request.user!.id,
+        })
+        .returning();
+      await deleteAllAttachmentsForEntity(request.tenantDb, "content_item_image", contentItemId, created.id);
+      await revertCourseForAttachment(request.tenantDb, created);
+
+      return reply.code(201).send({ success: true, data: await toResponseRow(request.tenantDb, created) });
     },
   );
 
@@ -700,8 +841,10 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(422).send({ success: false, message: validation.error });
       }
 
-      await deleteAllAttachmentsForEntity(request.tenantDb, "course", courseId);
-
+      // Insert the new row BEFORE deleting the old one — see `deleteAllAttachmentsForEntity`'s own
+      // `excludeId` doc comment. Reusing the course's OWN current image (which naturally shows up in
+      // its own "recent files" strip) shares `source.storageKey` with the row about to be deleted;
+      // inserting first means that shared key is never briefly unreferenced.
       const [created] = await request.tenantDb
         .insert(fileAttachments)
         .values({
@@ -717,6 +860,7 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
           createdByUserId: request.user!.id,
         })
         .returning();
+      await deleteAllAttachmentsForEntity(request.tenantDb, "course", courseId, created.id);
       await revertToDraftIfPublished(request.tenantDb, courseId);
 
       return reply.code(201).send({ success: true, data: await toResponseRow(request.tenantDb, created) });

@@ -97,6 +97,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const canAccessTnaAnalysis =
     session.permissions.includes("tna.manage") ||
     session.permissions.includes("tna.view") ||
+    session.permissions.includes("tna.view.own_department") ||
     session.hasTnaAssignment;
   // Course Marketplace spec (029) — browsing and selecting reuses course.manage, no new permission
   // key (spec Clarifications, locked scope).

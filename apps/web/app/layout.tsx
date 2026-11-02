@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import QueryProvider from "@/lib/query-provider";
 import { getActiveTheme } from "@/lib/theme-config";
@@ -31,8 +31,16 @@ const jetBrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "TM",
-  description: "TM Application",
+  title: "GlacierHCM",
+  description: "Training, assessments, and skills — aligned to business outcomes.",
+};
+
+// Mobile-First Adaptation: explicit, rather than relying on Next's own default — makes the intent
+// (phones/tablets render at their real CSS width, not a desktop-width viewport scaled down) a
+// decision in this codebase instead of implicit framework behavior.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

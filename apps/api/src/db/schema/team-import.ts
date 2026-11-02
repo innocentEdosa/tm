@@ -2,6 +2,7 @@ import { pgTable, uuid, text, integer, jsonb, timestamp, check, index } from "dr
 import { sql } from "drizzle-orm";
 import { tenants } from "./tenants";
 import { users } from "./users";
+import { superAdmins } from "./super-admins";
 
 /**
  * CSV Bulk Import of Team Members — durable, pollable record of a background import, mirroring
@@ -28,10 +29,14 @@ export const teamImportJobs = pgTable(
     /** Who triggered the import — recorded for audit purposes, but reads of this table are
      * tenant-scoped, not user-scoped (unlike `aiGenerationJobs`): a bulk import another admin started
      * still affects the same team list everyone managing it is looking at, so it's worth surfacing to
-     * any `manage_team_members`/`team.create` holder, not just the admin who ran it. */
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id),
+     * any `manage_team_members`/`team.create` holder, not just the admin who ran it. Exactly one of
+     * `userId`/`superAdminId` is ever set, mirroring `member_action_log`'s own two-actor-column
+     * shape (`db/schema/member-action-log.ts`) for the same reason: a Super Admin triggering this
+     * from the Tenant Console (`super-admin-tenant-console/bulk-import-tenant-members.ts`) has no
+     * tenant-scoped `users.id` to attribute the job to, the same gap `add-tenant-member.ts` already
+     * has to work around for a single add (`invitedBy: null`). */
+    userId: uuid("user_id").references(() => users.id),
+    superAdminId: uuid("super_admin_id").references(() => superAdmins.id, { onDelete: "set null" }),
     /** `'processing' | 'completed'` — deliberately no job-level `'failed'` state. Partial per-row
      * failure (a bad role name, a duplicate email, etc.) is the normal case here, not a job failure —
      * it's recorded per-row in `results` instead. The background job always reaches `'completed'`

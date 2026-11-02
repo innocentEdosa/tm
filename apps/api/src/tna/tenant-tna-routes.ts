@@ -1,33 +1,36 @@
 import type { FastifyPluginAsync } from "fastify";
-import { eq, asc, desc, and, inArray, isNull, ne, sql } from "drizzle-orm";
+import { eq, asc, desc, and, inArray, isNull, ne, sql, ilike, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
 import { requireAnyPermission } from "../permissions/require-permission";
 import { tnaExercises, tnaExerciseTargets, TNA_TARGET_TYPES, type TnaTargetType } from "../db/schema/tna-exercises";
 import { tnaAssignments } from "../db/schema/tna-assignments";
 import { tnaResponses } from "../db/schema/tna-responses";
-import { tnaResponseApprovers } from "../db/schema/tna-response-approvers";
 import { departments } from "../db/schema/departments";
 import { businessObjectives } from "../db/schema/business-objectives";
-import { roles, userRoles, rolePermissions } from "../db/schema/roles";
+import { roles } from "../db/schema/roles";
 import { users } from "../db/schema/users";
-import { tenants } from "../db/schema/tenants";
-import { permissions } from "../db/schema/permissions";
 import { departmentIsActive } from "../tenant-auth/team-write-validation";
 import { resolveTnaParticipants } from "./resolve-tna-participants";
 import { getFormFields } from "../custom-fields/field-key-uniqueness";
 import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fields/save-values";
-import { sendTnaAssignmentEmail } from "./tna-assignment-mailer";
+import { prepareTnaAssignmentEmails, dispatchTnaAssignmentEmails } from "./tna-assignment-mailer";
+import { runInSavepoint } from "../db/run-in-savepoint";
+import { recordTnaAudit } from "./tna-audit";
+import { resolveTnaReadScope, scopeAllowsDepartment } from "./tna-scope";
 import { createNotification, createNotificationsForRecipients, truncateForNotification } from "../notifications/notification-service";
 import {
   TNA_RESPONSE_FORM_KEY,
   isExerciseOpenForSubmission,
+  isPastDeadline,
+  todayInDeadlineZone,
+  validateDraftValues,
+  finalizeSubmittedResponse,
+  transitionExercise,
   listTnaResponses,
   getOrCreateDraftResponse,
   getWritableResponse,
-  markAssignmentRespondedIfFirst,
   isAssignmentVisibleToCaller,
-  recomputeResponseApprovalStatus,
 } from "./tna-shared";
 import { generateSessionToken, hashSessionToken } from "../platform-auth/session";
 import type { Db } from "../db/client";
@@ -44,15 +47,31 @@ interface ExerciseWriteBody {
   description?: string | null;
   endDate?: string;
   targetsAllDepartments?: boolean;
+  includeSubdepartments?: boolean;
   targets?: TargetInput[];
 }
 
-function validateExerciseBody(body: ExerciseWriteBody, { partial }: { partial: boolean }): string | null {
+const MAX_TITLE_LENGTH = 200;
+const MAX_DESCRIPTION_LENGTH = 5000;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `requireFutureDeadline`: a deadline that has already passed is rejected on create and on edits of a
+ * draft (the exercise would start already unable to accept responses). Edits of a started exercise
+ * may still move the deadline anywhere — e.g. to close the window early. */
+function validateExerciseBody(
+  body: ExerciseWriteBody,
+  { partial, requireFutureDeadline }: { partial: boolean; requireFutureDeadline: boolean },
+): string | null {
   if (!partial || body.title !== undefined) {
     if (!body.title || !body.title.trim()) return "title is required";
+    if (body.title.trim().length > MAX_TITLE_LENGTH) return `title must be ${MAX_TITLE_LENGTH} characters or fewer`;
+  }
+  if (body.description !== undefined && body.description !== null && body.description.length > MAX_DESCRIPTION_LENGTH) {
+    return `description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer`;
   }
   if (!partial || body.endDate !== undefined) {
-    if (!body.endDate || Number.isNaN(Date.parse(body.endDate))) return "endDate must be a valid date";
+    if (!body.endDate || !DATE_ONLY.test(body.endDate) || Number.isNaN(Date.parse(body.endDate))) return "endDate must be a valid date";
+    if (requireFutureDeadline && body.endDate < todayInDeadlineZone()) return "The deadline can't be in the past.";
   }
   if (body.targets !== undefined) {
     for (const target of body.targets) {
@@ -76,6 +95,7 @@ function selectExerciseRow() {
     endDate: tnaExercises.endDate,
     status: tnaExercises.status,
     targetsAllDepartments: tnaExercises.targetsAllDepartments,
+    includeSubdepartments: tnaExercises.includeSubdepartments,
     createdByUserId: tnaExercises.createdByUserId,
     createdByName: creator.fullName,
     startedAt: tnaExercises.startedAt,
@@ -88,6 +108,7 @@ function selectExerciseRow() {
     updatedAt: tnaExercises.updatedAt,
   };
 }
+
 
 /** Confirms every referenced department/role/user actually exists (and, for departments, is
  * active) before any target rows are written — mirrors `training_needs`' own `departmentIsActive`
@@ -143,8 +164,9 @@ async function syncTnaAssignments(
   tenantId: string,
   exerciseId: string,
   targetsAllDepartments: boolean,
+  includeSubdepartments: boolean,
 ): Promise<{ departmentsWithNoManager: string[] }> {
-  const { participants, departmentsWithNoManager } = await resolveTnaParticipants(tenantDb, exerciseId, targetsAllDepartments);
+  const { participants, departmentsWithNoManager } = await resolveTnaParticipants(tenantDb, exerciseId, targetsAllDepartments, includeSubdepartments);
 
   const existing = await tenantDb
     .select({ id: tnaAssignments.id, userId: tnaAssignments.userId, departmentId: tnaAssignments.departmentId })
@@ -177,17 +199,8 @@ async function syncTnaAssignments(
   return { departmentsWithNoManager };
 }
 
-/** Department-target names for the list view's "Department" column — an exercise with explicit
- * department targets shows their names; `targetsAllDepartments` is surfaced separately (the client
- * already has that boolean on the row) rather than resolved here into every active department's
- * name, which would defeat the point of the toggle. */
-async function getTargetDepartmentNames(tenantDb: Db, exerciseId: string): Promise<string[]> {
-  const rows = await tenantDb
-    .select({ name: departments.name })
-    .from(tnaExerciseTargets)
-    .innerJoin(departments, eq(departments.id, tnaExerciseTargets.departmentId))
-    .where(and(eq(tnaExerciseTargets.tnaExerciseId, exerciseId), eq(tnaExerciseTargets.targetType, "department")));
-  return rows.map((r) => r.name);
+function toProgress(assigned: number, submitted: number) {
+  return { assigned, submitted, pending: assigned - submitted, completionPercent: assigned > 0 ? Math.round((submitted / assigned) * 100) : 0 };
 }
 
 async function getProgressCounts(tenantDb: Db, exerciseId: string) {
@@ -198,9 +211,55 @@ async function getProgressCounts(tenantDb: Db, exerciseId: string) {
     })
     .from(tnaAssignments)
     .where(eq(tnaAssignments.tnaExerciseId, exerciseId));
-  const assigned = row?.assigned ?? 0;
-  const submitted = row?.submitted ?? 0;
-  return { assigned, submitted, pending: assigned - submitted, completionPercent: assigned > 0 ? Math.round((submitted / assigned) * 100) : 0 };
+  return toProgress(row?.assigned ?? 0, row?.submitted ?? 0);
+}
+
+/** Progress and department-target names for MANY exercises in two grouped queries — the list page used
+ * to issue two extra queries per exercise. */
+async function getListAggregates(tenantDb: Db, exerciseIds: string[]) {
+  const progressById = new Map<string, ReturnType<typeof toProgress>>();
+  const departmentNamesById = new Map<string, string[]>();
+  if (exerciseIds.length === 0) return { progressById, departmentNamesById };
+
+  const progressRows = await tenantDb
+    .select({
+      exerciseId: tnaAssignments.tnaExerciseId,
+      assigned: sql<number>`count(*)::int`,
+      submitted: sql<number>`count(*) filter (where ${tnaAssignments.status} = 'submitted')::int`,
+    })
+    .from(tnaAssignments)
+    .where(inArray(tnaAssignments.tnaExerciseId, exerciseIds))
+    .groupBy(tnaAssignments.tnaExerciseId);
+  for (const row of progressRows) progressById.set(row.exerciseId, toProgress(row.assigned, row.submitted));
+
+  const departmentRows = await tenantDb
+    .select({ exerciseId: tnaExerciseTargets.tnaExerciseId, name: departments.name })
+    .from(tnaExerciseTargets)
+    .innerJoin(departments, eq(departments.id, tnaExerciseTargets.departmentId))
+    .where(and(inArray(tnaExerciseTargets.tnaExerciseId, exerciseIds), eq(tnaExerciseTargets.targetType, "department")));
+  for (const row of departmentRows) departmentNamesById.set(row.exerciseId, [...(departmentNamesById.get(row.exerciseId) ?? []), row.name]);
+
+  return { progressById, departmentNamesById };
+}
+
+/** Replaces many assignments' magic-link token hashes in a handful of statements instead of one
+ * UPDATE per participant (Start used to loop). Chunked to stay well under Postgres' bind-parameter
+ * limit. */
+async function rotateAssignmentTokens(tenantDb: Db, assignments: { id: string; token: string }[]): Promise<void> {
+  const CHUNK = 1000;
+  for (let i = 0; i < assignments.length; i += CHUNK) {
+    const chunk = assignments.slice(i, i + CHUNK);
+    const values = sql.join(
+      chunk.map((a) => sql`(${a.id}::uuid, ${hashSessionToken(a.token)})`),
+      sql`, `,
+    );
+    await tenantDb.execute(sql`
+      UPDATE tna_assignments AS t
+      SET magic_link_token_hash = v.token_hash
+      FROM (VALUES ${values}) AS v(id, token_hash)
+      WHERE t.id = v.id
+    `);
+  }
 }
 
 /** HR-initiated Training Needs Analysis exercises (Strategy nav) — deliberately separate from
@@ -213,30 +272,38 @@ async function getProgressCounts(tenantDb: Db, exerciseId: string) {
 const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     "/tenant/tna-exercises",
-    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view")] },
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view", "tna.view.own_department")] },
     async (request) => {
+      // A `tna.view.own_department` holder only ever sees exercises that have started — a draft is HR's
+      // private preview, the same rule participants get.
+      const listScope = await resolveTnaReadScope(request.tenantDb, request.user!.id);
       const rows = await request.tenantDb
         .select(selectExerciseRow())
         .from(tnaExercises)
         .leftJoin(creator, eq(creator.id, tnaExercises.createdByUserId))
         .leftJoin(committer, eq(committer.id, tnaExercises.committedByUserId))
-        .where(isNull(tnaExercises.archivedAt))
+        .where(and(isNull(tnaExercises.archivedAt), listScope.kind === "department" ? ne(tnaExercises.status, "draft") : undefined))
         .orderBy(desc(tnaExercises.createdAt));
 
-      const withProgress = await Promise.all(
-        rows.map(async (row) => ({
-          ...row,
-          progress: await getProgressCounts(request.tenantDb, row.id),
-          departmentNames: await getTargetDepartmentNames(request.tenantDb, row.id),
-        })),
+      const { progressById, departmentNamesById } = await getListAggregates(
+        request.tenantDb,
+        rows.map((row) => row.id),
       );
-      return { success: true, data: withProgress };
+      return {
+        success: true,
+        data: rows.map((row) => ({
+          ...row,
+          pastDeadline: isPastDeadline(row.endDate),
+          progress: progressById.get(row.id) ?? toProgress(0, 0),
+          departmentNames: departmentNamesById.get(row.id) ?? [],
+        })),
+      };
     },
   );
 
   fastify.get<{ Params: { exerciseId: string } }>(
     "/tenant/tna-exercises/:exerciseId",
-    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view")] },
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view", "tna.view.own_department")] },
     async (request, reply) => {
       const { exerciseId } = request.params;
       const [row] = await request.tenantDb
@@ -246,6 +313,9 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         .leftJoin(committer, eq(committer.id, tnaExercises.committedByUserId))
         .where(eq(tnaExercises.id, exerciseId));
       if (!row) return reply.code(404).send({ success: false, message: "Not found" });
+      if (row.status === "draft" && (await resolveTnaReadScope(request.tenantDb, request.user!.id)).kind === "department") {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
 
       const targets = await request.tenantDb
         .select({
@@ -266,7 +336,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
 
       const progress = await getProgressCounts(request.tenantDb, exerciseId);
 
-      return { success: true, data: { ...row, targets, progress } };
+      return { success: true, data: { ...row, pastDeadline: isPastDeadline(row.endDate), targets, progress } };
     },
   );
 
@@ -275,7 +345,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
     { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage")] },
     async (request, reply) => {
       const body = request.body ?? {};
-      const validationError = validateExerciseBody(body, { partial: false });
+      const validationError = validateExerciseBody(body, { partial: false, requireFutureDeadline: true });
       if (validationError) return reply.code(400).send({ success: false, message: validationError });
       if (body.targets) {
         const targetError = await validateTargets(request.tenantDb, body.targets);
@@ -290,6 +360,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
           description: body.description?.trim() || null,
           endDate: body.endDate!,
           targetsAllDepartments: body.targetsAllDepartments ?? false,
+          includeSubdepartments: body.includeSubdepartments ?? false,
           createdByUserId: request.user!.id,
         })
         .returning();
@@ -303,7 +374,15 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         request.user!.tenantId,
         created.id,
         body.targetsAllDepartments ?? false,
+        body.includeSubdepartments ?? false,
       );
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: created.id,
+        actorUserId: request.user!.id,
+        action: "exercise_created",
+        details: { title: created.title, endDate: created.endDate },
+      });
 
       return reply.code(201).send({ success: true, data: { id: created.id, departmentsWithNoManager } });
     },
@@ -321,13 +400,16 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       const body = request.body ?? {};
-      const validationError = validateExerciseBody(body, { partial: true });
+      const validationError = validateExerciseBody(body, { partial: true, requireFutureDeadline: existing.status === "draft" });
       if (validationError) return reply.code(400).send({ success: false, message: validationError });
 
       // Targeting rules are only editable pre-Start — assignments are a one-time snapshot
       // (resolve-tna-participants.ts), so changing targets afterward would silently do nothing to
       // the already-resolved roster, which would be confusing rather than useful.
-      if ((body.targets !== undefined || body.targetsAllDepartments !== undefined) && existing.status !== "draft") {
+      if (
+        (body.targets !== undefined || body.targetsAllDepartments !== undefined || body.includeSubdepartments !== undefined) &&
+        existing.status !== "draft"
+      ) {
         return reply.code(409).send({ success: false, message: "Targeting can only be changed while the exercise is still a draft." });
       }
       if (body.targets !== undefined) {
@@ -342,6 +424,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
           ...(body.description !== undefined ? { description: body.description?.trim() || null } : {}),
           ...(body.endDate !== undefined ? { endDate: body.endDate } : {}),
           ...(body.targetsAllDepartments !== undefined ? { targetsAllDepartments: body.targetsAllDepartments } : {}),
+          ...(body.includeSubdepartments !== undefined ? { includeSubdepartments: body.includeSubdepartments } : {}),
           updatedAt: new Date(),
         })
         .where(eq(tnaExercises.id, exerciseId));
@@ -351,15 +434,34 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       let departmentsWithNoManager: string[] = [];
-      if (body.targets !== undefined || body.targetsAllDepartments !== undefined) {
+      if (body.targets !== undefined || body.targetsAllDepartments !== undefined || body.includeSubdepartments !== undefined) {
         const effectiveTargetsAllDepartments = body.targetsAllDepartments ?? existing.targetsAllDepartments;
+        const effectiveIncludeSubdepartments = body.includeSubdepartments ?? existing.includeSubdepartments;
         ({ departmentsWithNoManager } = await syncTnaAssignments(
           request.tenantDb,
           request.user!.tenantId,
           exerciseId,
           effectiveTargetsAllDepartments,
+          effectiveIncludeSubdepartments,
         ));
       }
+
+      if (body.endDate !== undefined && body.endDate !== existing.endDate) {
+        await recordTnaAudit(request.tenantDb, {
+          tenantId: request.user!.tenantId,
+          exerciseId,
+          actorUserId: request.user!.id,
+          action: "exercise_deadline_changed",
+          details: { from: existing.endDate, to: body.endDate },
+        });
+      }
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId,
+        actorUserId: request.user!.id,
+        action: "exercise_updated",
+        details: { fields: Object.keys(body) },
+      });
 
       return { success: true, data: { id: exerciseId, departmentsWithNoManager } };
     },
@@ -380,12 +482,78 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
+  // POST /tenant/tna-exercises/:exerciseId/duplicate — copies an exercise into a NEW DRAFT for a
+  // recurring campaign: same description and targeting rules (departments, roles, users, "all
+  // departments", sub-department inclusion), a fresh deadline, no responses or approvals carried over.
+  // The roster is re-resolved from the current org chart, not copied. Body: `{ endDate? }` — defaults to
+  // 30 days from today in the deadline timezone; the title gets a "(copy)" suffix to edit afterwards.
+  fastify.post<{ Params: { exerciseId: string }; Body: { endDate?: string } }>(
+    "/tenant/tna-exercises/:exerciseId/duplicate",
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage")] },
+    async (request, reply) => {
+      const { exerciseId } = request.params;
+      const [source] = await request.tenantDb.select().from(tnaExercises).where(eq(tnaExercises.id, exerciseId));
+      if (!source) return reply.code(404).send({ success: false, message: "Not found" });
+
+      const thirtyDaysOut = new Date(`${todayInDeadlineZone()}T00:00:00Z`);
+      thirtyDaysOut.setUTCDate(thirtyDaysOut.getUTCDate() + 30);
+      const endDate = request.body?.endDate ?? thirtyDaysOut.toISOString().slice(0, 10);
+      const validationError = validateExerciseBody({ title: source.title, endDate }, { partial: false, requireFutureDeadline: true });
+      if (validationError) return reply.code(400).send({ success: false, message: validationError });
+
+      const suffix = " (copy)";
+      const title = source.title.length + suffix.length > MAX_TITLE_LENGTH ? source.title.slice(0, MAX_TITLE_LENGTH - suffix.length) + suffix : source.title + suffix;
+      const [created] = await request.tenantDb
+        .insert(tnaExercises)
+        .values({
+          tenantId: request.user!.tenantId,
+          title,
+          description: source.description,
+          endDate,
+          targetsAllDepartments: source.targetsAllDepartments,
+          includeSubdepartments: source.includeSubdepartments,
+          createdByUserId: request.user!.id,
+        })
+        .returning();
+
+      const sourceTargets = await request.tenantDb.select().from(tnaExerciseTargets).where(eq(tnaExerciseTargets.tnaExerciseId, exerciseId));
+      const targets: TargetInput[] = sourceTargets.map((t) => ({
+        type: t.targetType as TnaTargetType,
+        departmentId: t.departmentId ?? undefined,
+        roleId: t.roleId ?? undefined,
+        userId: t.userId ?? undefined,
+      }));
+      // Targets that have since been deleted or deactivated are dropped rather than failing the copy.
+      const validTargets: TargetInput[] = [];
+      for (const target of targets) {
+        if ((await validateTargets(request.tenantDb, [target])) === null) validTargets.push(target);
+      }
+      await replaceTargets(request.tenantDb, request.user!.tenantId, created.id, validTargets);
+      const { departmentsWithNoManager } = await syncTnaAssignments(
+        request.tenantDb,
+        request.user!.tenantId,
+        created.id,
+        source.targetsAllDepartments,
+        source.includeSubdepartments,
+      );
+
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: created.id,
+        actorUserId: request.user!.id,
+        action: "exercise_duplicated",
+        details: { sourceExerciseId: exerciseId, droppedTargets: targets.length - validTargets.length },
+      });
+      return reply.code(201).send({ success: true, data: { id: created.id, departmentsWithNoManager } });
+    },
+  );
+
   // POST /tenant/tna-exercises/:exerciseId/start — flips status to 'active' and actually launches
   // the campaign. The roster itself (tna_assignments) was already resolved and kept in sync with
-  // targeting rules at create/edit time (syncTnaAssignments), so Start's only remaining job is to
-  // mint each assignment a fresh, real magic-link token (the draft-time tokens were never emailed to
-  // anyone) and send the notification email — nothing was sent before this point, so it's safe to
-  // rotate every token here right before first use.
+  // targeting rules at create/edit time (syncTnaAssignments), so Start's remaining job is to mint each
+  // assignment a fresh, real magic-link token (the draft-time tokens were never emailed to anyone) and
+  // notify participants. The draft → active transition is claimed FIRST as a compare-and-set, so a
+  // double-clicked Start can't rotate every token twice and send two emails.
   fastify.post<{ Params: { exerciseId: string } }>(
     "/tenant/tna-exercises/:exerciseId/start",
     { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage")] },
@@ -396,15 +564,23 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       if (existing.status !== "draft") {
         return reply.code(409).send({ success: false, message: "Only a draft exercise can be started." });
       }
+      if (isPastDeadline(existing.endDate)) {
+        return reply.code(422).send({ success: false, message: "The deadline has already passed. Extend it before starting." });
+      }
 
-      // Re-sync once more immediately before launch in case a department's manager/assistant
-      // manager changed after the roster was last previewed — and to get a fresh
-      // departmentsWithNoManager warning to return alongside the launch result.
+      if (!(await transitionExercise(request.tenantDb, exerciseId, "draft", { status: "active", startedAt: new Date() }))) {
+        return reply.code(409).send({ success: false, message: "Only a draft exercise can be started." });
+      }
+
+      // Re-sync once more immediately before launch in case a department's manager/assistant manager
+      // changed after the roster was last previewed — and to get a fresh departmentsWithNoManager
+      // warning to return alongside the launch result.
       const { departmentsWithNoManager } = await syncTnaAssignments(
         request.tenantDb,
         request.user!.tenantId,
         exerciseId,
         existing.targetsAllDepartments,
+        existing.includeSubdepartments,
       );
 
       const assignmentRows = await request.tenantDb
@@ -413,31 +589,15 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         .where(eq(tnaAssignments.tnaExerciseId, exerciseId));
 
       if (assignmentRows.length > 0) {
-        const withTokens = [];
-        for (const row of assignmentRows) {
-          const token = generateSessionToken();
-          await request.tenantDb
-            .update(tnaAssignments)
-            .set({ magicLinkTokenHash: hashSessionToken(token) })
-            .where(eq(tnaAssignments.id, row.id));
-          withTokens.push({ id: row.id, userId: row.userId, token });
-        }
-        // In-app notification is awaited (unlike the fire-and-forget email below) — it's a fast,
-        // local write, so it stays inside this same transaction rather than racing the response
-        // against un-awaited work on a client that may already be released. Each recipient gets
-        // their OWN assignment id in both `metadata` and `actionUrl` — unlike a same-content
-        // broadcast (e.g. every training-request approver notified about one shared record), every
-        // participant here has a genuinely different destination (their own response form), so this
-        // is `createNotificationsForRecipients` (distinct per-row content), not `createNotifications`
-        // (identical content fan-out). Wrapped in try/catch, matching `notifyTnaParticipants`'s own
-        // error-swallowing convention just below — a notification bug must never fail the Start
-        // action itself. (This can't fully protect against a failure at the Postgres statement level
-        // itself, which would abort this whole transaction regardless of where it's caught — only
-        // against a JS-level failure before the query is sent — but every recipient id here was just
-        // read from this same transaction moments ago, so a constraint violation is not a realistic
-        // failure mode.)
-        try {
-          await createNotificationsForRecipients(
+        const withTokens = assignmentRows.map((row) => ({ id: row.id, userId: row.userId, token: generateSessionToken() }));
+        await rotateAssignmentTokens(request.tenantDb, withTokens);
+
+        // In-app notifications run in a savepoint: a failing notification insert is rolled back on its
+        // own and can never abort the transaction that holds the launch itself. Each recipient gets
+        // their OWN assignment id in both `metadata` and `actionUrl` — every participant has a
+        // genuinely different destination — so this is `createNotificationsForRecipients`.
+        await runInSavepoint(request.tenantDb, "Failed to create TNA assignment notifications", () =>
+          createNotificationsForRecipients(
             request.tenantDb,
             withTokens.map((assignment) => ({
               tenantId: request.user!.tenantId,
@@ -448,17 +608,22 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
               metadata: { entityType: "tna_assignment", entityId: assignment.id },
               actionUrl: `/strategy/training-needs-analysis/my/${assignment.id}`,
             })),
-          );
-        } catch (err) {
-          console.error("Failed to create TNA assignment notifications:", err);
-        }
-        void notifyTnaParticipants(request.tenantDb, request.user!.tenantId, existing.title, existing.endDate, withTokens);
+          ),
+        );
+
+        // Recipient emails and the tenant's subdomain are resolved NOW, inside the transaction; only
+        // the sending happens after the response (see tna-assignment-mailer.ts).
+        const emails = await prepareTnaAssignmentEmails(request.tenantDb, request.user!.tenantId, withTokens);
+        dispatchTnaAssignmentEmails(emails, existing.title, existing.endDate);
       }
 
-      await request.tenantDb
-        .update(tnaExercises)
-        .set({ status: "active", startedAt: new Date(), updatedAt: new Date() })
-        .where(eq(tnaExercises.id, exerciseId));
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId,
+        actorUserId: request.user!.id,
+        action: "exercise_started",
+        details: { participantsAssigned: assignmentRows.length },
+      });
 
       return {
         success: true,
@@ -474,13 +639,10 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       const { exerciseId } = request.params;
       const [existing] = await request.tenantDb.select().from(tnaExercises).where(eq(tnaExercises.id, exerciseId));
       if (!existing) return reply.code(404).send({ success: false, message: "Not found" });
-      if (existing.status !== "active") {
+      if (!(await transitionExercise(request.tenantDb, exerciseId, "active", { status: "closed", closedAt: new Date() }))) {
         return reply.code(409).send({ success: false, message: "Only an active exercise can be closed." });
       }
-      await request.tenantDb
-        .update(tnaExercises)
-        .set({ status: "closed", closedAt: new Date(), updatedAt: new Date() })
-        .where(eq(tnaExercises.id, exerciseId));
+      await recordTnaAudit(request.tenantDb, { tenantId: request.user!.tenantId, exerciseId, actorUserId: request.user!.id, action: "exercise_closed" });
       return { success: true, data: { id: exerciseId } };
     },
   );
@@ -496,13 +658,10 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       const { exerciseId } = request.params;
       const [existing] = await request.tenantDb.select().from(tnaExercises).where(eq(tnaExercises.id, exerciseId));
       if (!existing) return reply.code(404).send({ success: false, message: "Not found" });
-      if (existing.status !== "closed") {
+      if (!(await transitionExercise(request.tenantDb, exerciseId, "closed", { status: "active", closedAt: null }))) {
         return reply.code(409).send({ success: false, message: "Only a closed exercise can be reopened." });
       }
-      await request.tenantDb
-        .update(tnaExercises)
-        .set({ status: "active", closedAt: null, updatedAt: new Date() })
-        .where(eq(tnaExercises.id, exerciseId));
+      await recordTnaAudit(request.tenantDb, { tenantId: request.user!.tenantId, exerciseId, actorUserId: request.user!.id, action: "exercise_reopened" });
       return { success: true, data: { id: exerciseId } };
     },
   );
@@ -511,9 +670,8 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // list (`archivedAt`, mirrors `business_objectives`' own archive: a reversible-in-the-database
   // lifecycle change, not a delete, distinct from `status`). Only a `closed` exercise can be
   // archived — matches `reopen`'s own restriction, so the two actions never compete on the same
-  // row: still-active work isn't archivable, and a committed exercise (the tenant's finalized
-  // record) isn't either. No `/unarchive` route, same one-way-from-the-UI precedent
-  // `business_objectives`' own archive already established.
+  // row. No `/unarchive` route, same one-way-from-the-UI precedent `business_objectives`' own archive
+  // already established.
   fastify.post<{ Params: { exerciseId: string } }>(
     "/tenant/tna-exercises/:exerciseId/archive",
     { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage")] },
@@ -521,13 +679,10 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       const { exerciseId } = request.params;
       const [existing] = await request.tenantDb.select().from(tnaExercises).where(eq(tnaExercises.id, exerciseId));
       if (!existing) return reply.code(404).send({ success: false, message: "Not found" });
-      if (existing.status !== "closed") {
+      if (!(await transitionExercise(request.tenantDb, exerciseId, "closed", { archivedAt: new Date() }))) {
         return reply.code(409).send({ success: false, message: "Only a closed exercise can be archived." });
       }
-      await request.tenantDb
-        .update(tnaExercises)
-        .set({ archivedAt: new Date(), updatedAt: new Date() })
-        .where(eq(tnaExercises.id, exerciseId));
+      await recordTnaAudit(request.tenantDb, { tenantId: request.user!.tenantId, exerciseId, actorUserId: request.user!.id, action: "exercise_archived" });
       return { success: true, data: { id: exerciseId } };
     },
   );
@@ -539,13 +694,10 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       const { exerciseId } = request.params;
       const [existing] = await request.tenantDb.select().from(tnaExercises).where(eq(tnaExercises.id, exerciseId));
       if (!existing) return reply.code(404).send({ success: false, message: "Not found" });
-      if (existing.status !== "closed") {
+      if (!(await transitionExercise(request.tenantDb, exerciseId, "closed", { status: "under_review", reviewStartedAt: new Date() }))) {
         return reply.code(409).send({ success: false, message: "Only a closed exercise can move to review." });
       }
-      await request.tenantDb
-        .update(tnaExercises)
-        .set({ status: "under_review", reviewStartedAt: new Date(), updatedAt: new Date() })
-        .where(eq(tnaExercises.id, exerciseId));
+      await recordTnaAudit(request.tenantDb, { tenantId: request.user!.tenantId, exerciseId, actorUserId: request.user!.id, action: "review_started" });
       return { success: true, data: { id: exerciseId } };
     },
   );
@@ -575,27 +727,48 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
           assignedCount: progress.assigned,
         });
       }
-      await request.tenantDb
-        .update(tnaExercises)
-        .set({
+      if (
+        !(await transitionExercise(request.tenantDb, exerciseId, "under_review", {
           status: "committed",
           committedByUserId: request.user!.id,
           committedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(tnaExercises.id, exerciseId));
+        }))
+      ) {
+        return reply.code(409).send({ success: false, message: "Only an exercise under review can be committed." });
+      }
+      await recordTnaAudit(request.tenantDb, { tenantId: request.user!.tenantId, exerciseId, actorUserId: request.user!.id, action: "exercise_committed" });
       return { success: true, data: { id: exerciseId } };
     },
   );
 
   // GET /tenant/tna-exercises/:exerciseId/assignments — admin roster + status for every resolved
-  // participant.
-  fastify.get<{ Params: { exerciseId: string } }>(
+  // participant. Optional `search` (name/email), `status`, `page`/`pageSize` (default 25, max 100) —
+  // when `page` is omitted the whole roster is returned, as before, so existing callers keep working.
+  fastify.get<{ Params: { exerciseId: string }; Querystring: { search?: string; status?: string; page?: string; pageSize?: string } }>(
     "/tenant/tna-exercises/:exerciseId/assignments",
-    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view")] },
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("tna.manage", "tna.view", "tna.view.own_department")] },
     async (request) => {
       const { exerciseId } = request.params;
-      const rows = await request.tenantDb
+      const search = request.query.search?.trim();
+      const conditions = [eq(tnaAssignments.tnaExerciseId, exerciseId)];
+      // A `tna.view.own_department` holder sees only their own department's (and sub-departments') rows.
+      const scope = await resolveTnaReadScope(request.tenantDb, request.user!.id);
+      if (scope.kind === "department") {
+        conditions.push(scope.departmentIds.length > 0 ? inArray(tnaAssignments.departmentId, scope.departmentIds) : sql`false`);
+      }
+      if (request.query.status === "pending" || request.query.status === "submitted") {
+        conditions.push(eq(tnaAssignments.status, request.query.status));
+      }
+      if (search) {
+        const pattern = `%${search.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+        conditions.push(or(ilike(users.fullName, pattern), ilike(users.email, pattern))!);
+      }
+
+      const paginated = request.query.page !== undefined;
+      const pageSize = Math.min(100, Math.max(1, parseInt(request.query.pageSize ?? "", 10) || 25));
+      const page = Math.max(1, parseInt(request.query.page ?? "1", 10) || 1);
+
+      const baseQuery = request.tenantDb
         .select({
           id: tnaAssignments.id,
           userId: tnaAssignments.userId,
@@ -610,9 +783,38 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         .from(tnaAssignments)
         .leftJoin(users, eq(users.id, tnaAssignments.userId))
         .leftJoin(departments, eq(departments.id, tnaAssignments.departmentId))
-        .where(eq(tnaAssignments.tnaExerciseId, exerciseId))
-        .orderBy(asc(users.fullName));
-      return { success: true, data: rows };
+        .where(and(...conditions))
+        .orderBy(asc(users.fullName), asc(tnaAssignments.id));
+      const rows = paginated ? await baseQuery.limit(pageSize).offset((page - 1) * pageSize) : await baseQuery;
+
+      let total = rows.length;
+      if (paginated) {
+        const [{ count }] = await request.tenantDb
+          .select({ count: sql<number>`count(*)::int` })
+          .from(tnaAssignments)
+          .leftJoin(users, eq(users.id, tnaAssignments.userId))
+          .where(and(...conditions));
+        total = count;
+      }
+
+      // How many of each participant's responses are fully approved — drives the roster's "Create
+      // course" action (a course can only be built from an approved response).
+      const rowIds = rows.map((row) => row.id);
+      const approvedRows =
+        rowIds.length === 0
+          ? []
+          : await request.tenantDb
+              .select({ assignmentId: tnaResponses.tnaAssignmentId, count: sql<number>`count(*)::int` })
+              .from(tnaResponses)
+              .where(and(inArray(tnaResponses.tnaAssignmentId, rowIds), eq(tnaResponses.status, "submitted"), eq(tnaResponses.approvalStatus, "approved")))
+              .groupBy(tnaResponses.tnaAssignmentId);
+      const approvedByAssignment = new Map(approvedRows.map((r) => [r.assignmentId, r.count]));
+
+      return {
+        success: true,
+        data: rows.map((row) => ({ ...row, approvedResponseCount: approvedByAssignment.get(row.id) ?? 0 })),
+        ...(paginated ? { pagination: { page, pageSize, total } } : {}),
+      };
     },
   );
 
@@ -625,7 +827,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
     "/tenant/tna-exercises/:exerciseId/assignments/:assignmentId",
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
-      const { assignmentId } = request.params;
+      const { exerciseId, assignmentId } = request.params;
       if (!(await isAssignmentVisibleToCaller(request.tenantDb, request.user!.id, assignmentId))) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
@@ -644,7 +846,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         .from(tnaAssignments)
         .leftJoin(users, eq(users.id, tnaAssignments.userId))
         .leftJoin(departments, eq(departments.id, tnaAssignments.departmentId))
-        .where(eq(tnaAssignments.id, assignmentId));
+        .where(and(eq(tnaAssignments.id, assignmentId), eq(tnaAssignments.tnaExerciseId, exerciseId)));
       if (!row) return reply.code(404).send({ success: false, message: "Not found" });
 
       const responses = await listTnaResponses(request.tenantDb, assignmentId);
@@ -713,8 +915,8 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         })
         .returning();
 
-      try {
-        await createNotification(request.tenantDb, {
+      await runInSavepoint(request.tenantDb, "Failed to create TNA assignment notification", () =>
+        createNotification(request.tenantDb, {
           tenantId: request.user!.tenantId,
           recipientId: created.userId,
           type: "tna_assignment_created",
@@ -722,13 +924,18 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
           message: `You've been assigned to "${truncateForNotification(existing.title)}" — due ${existing.endDate}.`,
           metadata: { entityType: "tna_assignment", entityId: created.id },
           actionUrl: `/strategy/training-needs-analysis/my/${created.id}`,
-        });
-      } catch (err) {
-        console.error("Failed to create TNA assignment notification:", err);
-      }
-      void notifyTnaParticipants(request.tenantDb, request.user!.tenantId, existing.title, existing.endDate, [
-        { id: created.id, userId: created.userId, token },
-      ]);
+        }),
+      );
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId,
+        assignmentId: created.id,
+        actorUserId: request.user!.id,
+        action: "participant_added",
+        details: { userId: created.userId },
+      });
+      const emails = await prepareTnaAssignmentEmails(request.tenantDb, request.user!.tenantId, [{ id: created.id, userId: created.userId, token }]);
+      dispatchTnaAssignmentEmails(emails, existing.title, existing.endDate);
 
       return reply.code(201).send({ success: true, data: { id: created.id } });
     },
@@ -744,7 +951,7 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const { assignmentId } = request.params;
       const [assignment] = await request.tenantDb
-        .select({ id: tnaAssignments.id, status: tnaAssignments.status, exerciseStatus: tnaExercises.status })
+        .select({ id: tnaAssignments.id, status: tnaAssignments.status, exerciseStatus: tnaExercises.status, exerciseId: tnaExercises.id, userId: tnaAssignments.userId })
         .from(tnaAssignments)
         .innerJoin(tnaExercises, eq(tnaExercises.id, tnaAssignments.tnaExerciseId))
         .where(eq(tnaAssignments.id, assignmentId));
@@ -756,6 +963,13 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(409).send({ success: false, message: "A submitted response cannot be removed from the roster." });
       }
       await request.tenantDb.delete(tnaAssignments).where(eq(tnaAssignments.id, assignmentId));
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: assignment.exerciseId,
+        actorUserId: request.user!.id,
+        action: "participant_removed",
+        details: { userId: assignment.userId },
+      });
       return reply.code(204).send();
     },
   );
@@ -842,7 +1056,8 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       if (!row) return reply.code(404).send({ success: false, message: "Not found" });
 
       const isOwner = row.userId === request.user!.id;
-      const isAdmin = await hasAnyTnaAdminPermission(request.tenantDb, request.user!.id);
+      const readScope = await resolveTnaReadScope(request.tenantDb, request.user!.id);
+      const isAdmin = scopeAllowsDepartment(readScope, row.departmentId);
       if (!isOwner && !isAdmin) return reply.code(404).send({ success: false, message: "Not found" });
       // A participant (non-admin) may not view their own assignment until HR has started the
       // exercise — draft is an admin-only preview state, mirrors the my-tna-assignments list filter.
@@ -907,6 +1122,8 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
 
       const values = request.body?.values ?? {};
       const fields = await getFormFields(request.tenantDb, TNA_RESPONSE_FORM_KEY);
+      const draftErrors = validateDraftValues(values, fields);
+      if (draftErrors.length > 0) return reply.code(422).send({ success: false, errors: draftErrors });
       await writeCustomFieldValues(request.tenantDb, request.user!.tenantId, TNA_RESPONSE_FORM_KEY, responseId, values, fields);
 
       return { success: true, data: { id: responseId } };
@@ -928,6 +1145,8 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
           exerciseStatus: tnaExercises.status,
           endDate: tnaExercises.endDate,
           exerciseCreatedByUserId: tnaExercises.createdByUserId,
+          exerciseId: tnaExercises.id,
+          exerciseTitle: tnaExercises.title,
         })
         .from(tnaAssignments)
         .innerJoin(tnaExercises, eq(tnaExercises.id, tnaAssignments.tnaExerciseId))
@@ -951,77 +1170,19 @@ const tenantTnaRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       await writeCustomFieldValues(request.tenantDb, request.user!.tenantId, TNA_RESPONSE_FORM_KEY, responseId, values, fields);
-      await request.tenantDb
-        .update(tnaResponses)
-        .set({ status: "submitted", submittedAt: new Date(), updatedAt: new Date() })
-        .where(eq(tnaResponses.id, responseId));
-      await markAssignmentRespondedIfFirst(request.tenantDb, assignmentId);
-
-      // The exercise's own creator reviews every response filed under it by default — a fresh
-      // response never has any approvers yet (it didn't exist until this call), so this is always
-      // a first insert, never a duplicate of a manually-assigned row. No "you've been asked to
-      // review" notification for this one (unlike a manual assignment) — the creator already knows
-      // they run this exercise, so that would just be noise about their own action.
-      if (assignment.exerciseCreatedByUserId) {
-        await request.tenantDb.insert(tnaResponseApprovers).values({
-          tenantId: request.user!.tenantId,
-          responseId,
-          userId: assignment.exerciseCreatedByUserId,
-          assignedByUserId: assignment.exerciseCreatedByUserId,
-        });
-        await recomputeResponseApprovalStatus(request.tenantDb, responseId);
-      }
+      await finalizeSubmittedResponse(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: assignment.exerciseId,
+        exerciseTitle: assignment.exerciseTitle,
+        assignmentId,
+        responseId,
+        participantUserId: assignment.userId,
+        exerciseCreatedByUserId: assignment.exerciseCreatedByUserId,
+      });
 
       return { success: true, data: { id: responseId } };
     },
   );
 };
-
-/** Fire-and-forget assignment-notification email — the only notification this feature sends (no
- * deadline-reminder cron exists in this codebase). Never throws: an email failure must not break the
- * Start/manual-add action that triggered it, matching `sendMail`'s own non-blocking-failure
- * guarantee. Links to the public, no-login magic-link page (`/tna-response?token=...`) via each
- * assignment's raw token — never the session-authenticated `/strategy/training-needs-analysis/my/*`
- * route, so a participant can act on the email without ever needing to log in first (mirrors the
- * `/reset-password?token=...&subdomain=...` link shape `forgot-password` already sends). */
-async function notifyTnaParticipants(
-  tenantDb: Db,
-  tenantId: string,
-  exerciseTitle: string,
-  endDate: string,
-  assignments: { id: string; userId: string; token: string }[],
-): Promise<void> {
-  if (assignments.length === 0) return;
-  try {
-    const userIds = Array.from(new Set(assignments.map((a) => a.userId)));
-    const recipients = await tenantDb.select({ id: users.id, email: users.email }).from(users).where(inArray(users.id, userIds));
-    const emailByUserId = new Map(recipients.map((r) => [r.id, r.email]));
-
-    const [tenant] = await tenantDb.select({ subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
-    if (!tenant) return;
-    const rootDomain = process.env.ROOT_DOMAIN ?? "tm.com";
-
-    await Promise.all(
-      assignments.map((a) => {
-        const email = emailByUserId.get(a.userId);
-        if (!email) return Promise.resolve();
-        const respondUrl = `http://${tenant.subdomain}.${rootDomain}/tna-response?token=${a.token}&subdomain=${tenant.subdomain}`;
-        return sendTnaAssignmentEmail(email, exerciseTitle, endDate, respondUrl);
-      }),
-    );
-  } catch (err) {
-    console.error("Failed to send TNA assignment notification emails:", err);
-  }
-}
-
-async function hasAnyTnaAdminPermission(tenantDb: Db, userId: string): Promise<boolean> {
-  const [row] = await tenantDb
-    .select({ id: permissions.id })
-    .from(userRoles)
-    .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId))
-    .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
-    .where(and(eq(userRoles.userId, userId), inArray(permissions.key, ["tna.manage", "tna.view"])));
-  return !!row;
-}
 
 export default tenantTnaRoutes;

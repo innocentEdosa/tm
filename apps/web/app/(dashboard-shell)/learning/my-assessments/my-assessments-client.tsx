@@ -115,7 +115,7 @@ function MyAssessmentsInner() {
 
   if (assessmentsQuery.isError) {
     return (
-      <main className="px-8 py-8">
+      <main className="px-4 py-6 md:px-8 md:py-8">
         <p className="banner-error">Couldn&apos;t load your assessments. Try refreshing.</p>
       </main>
     );
@@ -130,7 +130,7 @@ function MyAssessmentsInner() {
   }
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <PageHeader title="My Assessments" subtitle="Quizzes and assessments assigned directly to you, outside of any course." />
 
       {assessments.length > 0 && (

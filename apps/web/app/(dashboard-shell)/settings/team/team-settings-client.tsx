@@ -7,8 +7,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal, X } from "lucide-react";
 import { Button, Input, Card, Badge, PageHeader, Pagination, Drawer } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps } from "@tm/form-builder";
-import { fetchProcessingBulkImportJobs, pollBulkImportJob, downloadBulkImportErrorReport, type BulkImportResultRow } from "@/lib/team-bulk-import";
-import BulkImportModal from "./bulk-import-modal";
+import { startBulkImport, fetchProcessingBulkImportJobs, pollBulkImportJob, downloadBulkImportErrorReport, type BulkImportResultRow } from "@/lib/team-bulk-import";
+import BulkImportModal from "@/app/_shared/team-bulk-import-modal";
 
 /** "Send N invite emails serially in one request" fix — what a reload (or a fresh browser session
  * entirely) landing back on this list page can discover about a bulk import that was still running
@@ -702,7 +702,7 @@ export default function TeamSettingsClient({
     : "View and manage members of your department.";
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader title="Team Members" subtitle={descriptionLine} />
         {canAddMember && (
@@ -757,17 +757,17 @@ export default function TeamSettingsClient({
         </div>
       )}
 
-      <div className="mt-6 flex items-center gap-3">
+      <div className="mt-6 flex flex-wrap items-center gap-3">
         <Input
           aria-label="Search by name or email"
           placeholder="Search by name or email…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="max-w-xs"
+          className="w-full sm:max-w-xs"
         />
         {canViewAll && (
           <select
-            className="field-input max-w-xs"
+            className="field-input w-full sm:max-w-xs"
             aria-label="Filter by department"
             value={departmentFilter}
             onChange={(e) => setDepartmentFilter(e.target.value)}
@@ -805,6 +805,7 @@ export default function TeamSettingsClient({
             No members match your search or filter.
           </div>
         ) : (
+          <div className="table-scroll">
           <table className="min-w-full divide-y divide-border text-sm">
             <thead className="bg-slate-50">
               <tr>
@@ -863,6 +864,7 @@ export default function TeamSettingsClient({
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 
@@ -880,7 +882,10 @@ export default function TeamSettingsClient({
         <BulkImportModal
           open={bulkImportOpen}
           onClose={() => setBulkImportOpen(false)}
-          subdomain={subdomain}
+          api={{
+            start: (rows) => startBulkImport(subdomain, rows),
+            poll: (jobId, onUpdate) => pollBulkImportJob(jobId, subdomain, onUpdate),
+          }}
           tenantCustomFields={tenantCustomFields.map((f) => ({ fieldKey: f.fieldKey, label: f.label, fieldType: f.fieldType, isRequired: f.isRequired }))}
           onImported={reloadMembers}
         />

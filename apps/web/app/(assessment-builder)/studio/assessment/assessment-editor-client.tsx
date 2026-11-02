@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BarChart3, Check, FileText, ListChecks, Settings as SettingsIcon } from "lucide-react";
+import { Check, ChevronLeft, Eye, Settings as SettingsIcon } from "lucide-react";
 import { Badge, Button } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { SubdomainProvider, useSubdomain } from "@/lib/subdomain-context";
@@ -14,18 +14,20 @@ import { fetchStandaloneAssessment } from "@/lib/quiz-api-client";
 import QuizForm, { type QuizFormTab } from "@/app/(dashboard-shell)/studio/contents/[courseId]/content-item-forms/quiz-form";
 import type { AutoSaveStatus } from "@/app/(dashboard-shell)/studio/contents/[courseId]/content-item-forms/use-autosave-content-item";
 
-const HEADER_TABS: { key: QuizFormTab; label: string; icon: React.ReactNode }[] = [
-  { key: "details", label: "Details", icon: <FileText className="h-4 w-4" /> },
-  { key: "questions", label: "Questions", icon: <ListChecks className="h-4 w-4" /> },
-  { key: "results", label: "Results", icon: <BarChart3 className="h-4 w-4" /> },
+// Numbered-step wizard tabs, same style as the course editor's own header (`create-course-client.tsx`'s
+// `STEPS`) — Results isn't one of these anymore (it moved to its own fullscreen page, reached from the
+// Assessment Builder list's row action, mirroring Performance's own split from the course wizard).
+const STEPS: { key: QuizFormTab; label: string }[] = [
+  { key: "details", label: "Details" },
+  { key: "questions", label: "Questions" },
 ];
 
-/** Fixed, deterministic total height of the two-row sticky header below (`h-16` action row + `h-12`
- * tabs row) — the Questions tab's own full-height sidebar (`quiz-form.tsx`) is `sticky` at exactly
- * this offset rather than at `top-0`, so it settles in below the header instead of sliding underneath
- * it once both become pinned during scroll. Kept as real height utilities (not just padding) on both
- * rows specifically so this number stays true regardless of content. */
-export const ASSESSMENT_EDITOR_HEADER_HEIGHT_PX = 112;
+/** A reasonable initial guess only — corrected to the header's real measured height (see `headerRef`
+ * below) the instant it mounts. Unlike the old fixed two-row header, the numbered-wizard header's
+ * height comes from natural text line heights (title/subtitle stack + the step row), not a couple of
+ * `h-*` utilities whose sum could just be hardcoded — measuring is more robust than re-deriving that
+ * arithmetic by hand every time the header's copy or spacing changes. */
+const ASSESSMENT_EDITOR_HEADER_HEIGHT_FALLBACK_PX = 132;
 
 /** Deterministic height reserved for the full-width Save/Publish footer bar below (`py-4` + the
  * `btn-sm` button's own `h-9` + its 1px top border) — same "real height, not a guess" reasoning as
@@ -48,7 +50,23 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
   const [quizTab, setQuizTab] = useState<QuizFormTab>("details");
   const [saveStatus, setSaveStatus] = useState<AutoSaveStatus>("idle");
-  const saveNowRef = useRef<(() => void) | null>(null);
+  const saveNowRef = useRef<(() => Promise<void>) | null>(null);
+
+  // See `ASSESSMENT_EDITOR_HEADER_HEIGHT_FALLBACK_PX`'s own doc comment — measured once on mount and
+  // kept in sync via `ResizeObserver` rather than hardcoded, since this header's height now comes from
+  // natural text line heights, not a couple of fixed `h-*` utilities.
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeightPx, setHeaderHeightPx] = useState(ASSESSMENT_EDITOR_HEADER_HEIGHT_FALLBACK_PX);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) setHeaderHeightPx(entry.contentRect.height);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // Once `QuizForm`'s own autosave creates the row (brand-new assessment), `createdId` takes over as
   // the id of record without a page navigation — the Settings drawer's Assignment section and the
@@ -105,20 +123,67 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
 
   return (
     <div className="flex min-h-screen flex-col bg-surface">
-      <header className="sticky top-0 z-20 shrink-0 border-b border-border bg-white">
-        <div className="flex h-16 items-center justify-between gap-4 px-8">
-          <div className="flex min-w-0 items-center gap-3">
+      {/* Same three-column grid / numbered-step wizard header as the course editor
+          (`create-course-client.tsx`'s own header + `STEPS` row) — "Assessment Builder" pinned to the
+          true left edge, Badge/Preview/Settings pinned to the true right edge, title+subtitle+steps in
+          a centered, capped middle column. Only two steps here (no Results — that's its own fullscreen
+          page now, reached from the Assessment Builder list, mirroring Performance's own split from
+          the course wizard) and no per-step "locked" state (unlike Curriculum/Settings there) — the
+          Questions tab has always been reachable before the first save, and still is. */}
+      <header ref={headerRef} className="sticky top-0 z-20 shrink-0 border-b border-border bg-white">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)] items-start">
+          <div className="flex items-center py-4 pl-6">
             <button
               type="button"
-              aria-label="Back to Assessment Builder"
               onClick={() => router.push("/studio/assessment")}
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-50 hover:text-primary"
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-medium text-secondary hover:text-primary"
             >
-              <ArrowLeft className="h-5 w-5" />
+              <ChevronLeft className="h-4 w-4" />
+              Assessment Builder
             </button>
-            <h1 className="min-w-0 truncate text-xl font-bold text-primary">{title}</h1>
           </div>
-          <div className="flex h-9 shrink-0 items-center gap-2">
+
+          <div className="min-w-0 px-8">
+            <div className="min-w-0 py-4">
+              <h1 className="truncate text-xl font-bold text-primary">{title}</h1>
+              <p className="truncate text-sm text-muted">Create and manage this assessment&apos;s details and questions.</p>
+            </div>
+            <div className="overflow-x-auto">
+              <div className="flex min-w-max items-center">
+                {STEPS.map((step, index) => {
+                  const completed = STEPS.findIndex((s) => s.key === quizTab) > index;
+                  const active = step.key === quizTab;
+                  return (
+                    <div key={step.key} className="flex items-center last:flex-none">
+                      <button
+                        type="button"
+                        aria-label={`Go to ${step.label}`}
+                        aria-current={active}
+                        onClick={() => setQuizTab(step.key)}
+                        className={`-mb-px flex shrink-0 cursor-pointer items-center gap-2 border-b-2 pb-3 transition-opacity ${
+                          active ? "border-cta" : "border-transparent"
+                        }`}
+                      >
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                            completed || active ? "bg-cta text-white" : "border border-border bg-white text-muted"
+                          }`}
+                        >
+                          {completed ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : index + 1}
+                        </span>
+                        <span className={`text-sm font-medium whitespace-nowrap ${active ? "text-primary" : completed ? "text-secondary" : "text-muted"}`}>
+                          {step.label}
+                        </span>
+                      </button>
+                      {index < STEPS.length - 1 && <span className="mx-3 mb-3 h-px w-8 shrink-0 self-center sm:w-16 bg-border" aria-hidden="true" />}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-3 py-4 pr-6">
             {/* Kept outside the `canManage` block below (unlike Preview/Settings) — a viewer without
                 manage rights should still see the status, only the manager-only actions are gated. */}
             {currentId && <Badge variant={STATUS_BADGE_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>}
@@ -129,15 +194,17 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
                     href={`/learning/my-assessments/${currentId}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex h-9 shrink-0 cursor-pointer items-center rounded-lg bg-slate-100 px-3 text-sm font-medium text-secondary hover:bg-slate-200 hover:text-primary"
+                    className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-secondary hover:bg-slate-100 hover:text-primary"
                   >
+                    <Eye className="h-4 w-4" />
                     Preview
                   </a>
                 ) : (
                   <span
                     title="Add a title first — preview is available once this assessment is saved"
-                    className="flex h-9 shrink-0 cursor-not-allowed items-center rounded-lg bg-slate-100 px-3 text-sm font-medium text-disabled"
+                    className="flex cursor-not-allowed items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-disabled"
                   >
+                    <Eye className="h-4 w-4" />
                     Preview
                   </span>
                 )}
@@ -153,26 +220,6 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
               </>
             )}
           </div>
-        </div>
-
-        {/* Same tab styling as the course-nested quiz editor's own Questions/Results tabs
-            (quiz-form.tsx's uncontrolled branch) — border-b-2 underline per tab, `px-3 py-2` on each
-            button, and its own `border-b border-border` under the row, rather than this page's
-            earlier fixed-height/`-mb-px` variant. */}
-        <div className="flex items-center gap-1 border-b border-border px-8">
-          {HEADER_TABS.filter((t) => t.key !== "results" || currentId).map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setQuizTab(t.key)}
-              className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
-                quizTab === t.key ? "border-cta text-cta" : "border-transparent text-secondary hover:text-primary"
-              }`}
-            >
-              {t.icon}
-              {t.label}
-            </button>
-          ))}
         </div>
       </header>
 
@@ -198,26 +245,33 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
             onSettingsDrawerOpenChange={setSettingsDrawerOpen}
             tab={quizTab}
             onTabChange={setQuizTab}
-            questionsSidebarTopOffsetPx={ASSESSMENT_EDITOR_HEADER_HEIGHT_PX}
+            questionsSidebarTopOffsetPx={headerHeightPx}
             questionsSidebarBottomOffsetPx={ASSESSMENT_EDITOR_FOOTER_HEIGHT_PX}
+            contentItemImageUrl={itemQuery.data?.imageUrl ?? null}
             saveNowRef={saveNowRef}
             onSaveStatusChange={setSaveStatus}
           />
         );
         // Questions has its own full-height, full-width sidebar layout (see `quiz-form.tsx`) — every
         // other tab keeps the centered, padded `<main>` column the rest of this app's forms use.
+        // `max-w-6xl`, matching the header's own middle-column cap, so Details' content lines up under
+        // the title exactly like the course editor's own `<main>` does under its identical header.
         // No `flex-1` here (unlike the course-creation wizard's own footer bar, which this pattern is
-        // otherwise copied from) — the Details/Results tabs' content is short, and stretching `<main>`
-        // to fill the viewport just leaves a dead grey gap between the content card and the floating
-        // footer below it. Hugging its own content height instead means the footer sits right after
-        // it, close to the content, exactly as it does on the Questions tab's own full-height layout.
-        return quizTab === "questions" ? quizForm : <main className="mx-auto w-full max-w-7xl px-8 pt-8 pb-8">{quizForm}</main>;
+        // otherwise copied from) — the Details tab's content is short, and stretching `<main>` to fill
+        // the viewport just leaves a dead grey gap between the content card and the floating footer
+        // below it. Hugging its own content height instead means the footer sits right after it, close
+        // to the content, exactly as it does on the Questions tab's own full-height layout.
+        return quizTab === "questions" ? quizForm : <main className="mx-auto w-full max-w-6xl px-8 pt-8 pb-8">{quizForm}</main>;
       })()}
 
       {/* Same full-width footer frame as the course-creation wizard (`create-course-client.tsx`):
           an edge-to-edge bar pinned to the viewport bottom with just a top border, not a floating
-          rounded/shadowed card — Save/Publish live here instead of the header, next to the same
-          live save-status indicator styling. */}
+          rounded/shadowed card. No manual Save button — autosave is silent and this status text is
+          the only feedback it ever needed; a step wizard's own natural "next" action replaces it on
+          Details, and Publish is the only status action left (see `status !== "published"` below,
+          covering both draft and archived) now that editing a published assessment auto-reverts it
+          to draft instead of needing a manual
+          Unpublish (see the API's own `revertCourseForAttachment`/PATCH-route doc comments). */}
       {canManage && (
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-white">
           <div className="flex w-full items-center justify-between gap-4 px-6 py-4">
@@ -239,23 +293,39 @@ function AssessmentEditorInner({ assessmentId, canManage }: { assessmentId: stri
               )}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" onClick={() => saveNowRef.current?.()} isLoading={saveStatus === "saving"} title="Save now">
-                Save
-              </Button>
-              {status === "draft" ? (
+              {quizTab === "details" ? (
                 <Button
                   size="sm"
-                  onClick={() => statusMutation.mutate("published")}
-                  isLoading={statusMutation.isPending}
+                  onClick={async () => {
+                    // Awaited, not fire-and-forget — see `saveNowRef`'s own doc comment on `QuizForm`.
+                    await saveNowRef.current?.();
+                    setQuizTab("questions");
+                  }}
                   disabled={!currentId}
-                  title={!currentId ? "Add a title first — publishing is available once this assessment is saved" : undefined}
+                  title={!currentId ? "Add a title first — continue once this assessment is saved" : undefined}
                 >
-                  Publish
+                  Continue
                 </Button>
               ) : (
-                <Button size="sm" variant="outline" onClick={() => statusMutation.mutate("draft")} isLoading={statusMutation.isPending}>
-                  Unpublish
-                </Button>
+                status !== "published" && (
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      // Awaited so the content-only save's PATCH is fully committed before the
+                      // status-change PATCH fires — otherwise the two race, and if the save lands
+                      // after Publish commits, the server's own auto-revert-to-draft rule (editing a
+                      // published item un-publishes it) mistakes it for a real edit and silently
+                      // undoes the publish.
+                      await saveNowRef.current?.();
+                      statusMutation.mutate("published");
+                    }}
+                    isLoading={statusMutation.isPending}
+                    disabled={!currentId}
+                    title={!currentId ? "Add a title first — publishing is available once this assessment is saved" : undefined}
+                  >
+                    Publish
+                  </Button>
+                )
               )}
             </div>
           </div>

@@ -4,10 +4,13 @@ import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-ses
 import { requireAnyPermission, requirePermission, userHasAnyPermission } from "../permissions/require-permission";
 import { contentItems } from "../db/schema/course-content";
 import { users } from "../db/schema/users";
+import { fileAttachments } from "../db/schema/file-attachments";
 import { CourseService } from "../courses/course-service";
 import { sendCourseServiceError, isContentItemVisibleToCaller } from "../courses/tenant-course-routes";
 import { getAssignmentResponse, putAssignment, type AssignmentWriteBody } from "../course-assignments/assignment-service";
 import type { AssessmentQuestion, QuizSettings } from "../course-content/content-item-payload-validation";
+import type { Db } from "../db/client";
+import * as storage from "../storage/storage";
 
 type ContentItemRow = typeof contentItems.$inferSelect;
 
@@ -36,7 +39,7 @@ interface AssessmentWriteBody {
  * item's own path.
  */
 const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
-  function toAssessmentRow(row: ContentItemRow, userById: Map<string, { id: string; fullName: string }>) {
+  function toAssessmentRow(row: ContentItemRow, userById: Map<string, { id: string; fullName: string }>, imageUrl: string | null) {
     const payload = row.payload as { questions?: AssessmentQuestion[]; settings?: QuizSettings } | null;
     return {
       id: row.id,
@@ -47,6 +50,7 @@ const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
       status: row.status,
       businessObjectiveId: row.businessObjectiveId,
       questionCount: Array.isArray(payload?.questions) ? payload!.questions!.length : 0,
+      imageUrl,
       createdBy: row.createdByUserId ? (userById.get(row.createdByUserId) ?? null) : null,
       createdAt: row.createdAt,
       updatedBy: row.updatedByUserId ? (userById.get(row.updatedByUserId) ?? null) : null,
@@ -58,6 +62,36 @@ const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
     const ids = Array.from(new Set(userIds.filter((id): id is string => !!id)));
     const rows = ids.length > 0 ? await tenantDb.select({ id: users.id, fullName: users.fullName }).from(users).where(inArray(users.id, ids)) : [];
     return new Map(rows.map((u) => [u.id, u]));
+  }
+
+  /** Batch-resolves each assessment's own cover image (Assessment Builder Details tab) to a fresh
+   * presigned download URL — `file_attachments` rows never store a stable public URL, so this is
+   * computed at read time, same as `toResponseRows`'s course-image resolution in
+   * `tenant-course-routes.ts`. Scoped to `entity_type: "content_item_image"` only — never the
+   * `content_item` rows the same ids also own (per-question media, lesson resources), which aren't a
+   * cover image. */
+  async function resolveImageUrls(tenantDb: Db, contentItemIds: string[]): Promise<Map<string, string>> {
+    if (contentItemIds.length === 0) return new Map();
+    const rows = await tenantDb
+      .select({ entityId: fileAttachments.entityId, storageKey: fileAttachments.storageKey, createdAt: fileAttachments.createdAt })
+      .from(fileAttachments)
+      .where(and(eq(fileAttachments.entityType, "content_item_image"), inArray(fileAttachments.entityId, contentItemIds), eq(fileAttachments.status, "ready")))
+      .orderBy(desc(fileAttachments.createdAt));
+    // First occurrence per id wins (rows are already ordered newest-first) — an assessment only ever
+    // has one current cover image (uploading a new one deletes the prior attachment).
+    const latestByContentItemId = new Map<string, string>();
+    for (const r of rows) {
+      if (!latestByContentItemId.has(r.entityId) && r.storageKey) latestByContentItemId.set(r.entityId, r.storageKey);
+    }
+    const imageUrlByContentItemId = new Map<string, string>();
+    if (latestByContentItemId.size > 0 && storage.isStorageConfigured()) {
+      await Promise.all(
+        Array.from(latestByContentItemId.entries()).map(async ([contentItemId, storageKey]) => {
+          imageUrlByContentItemId.set(contentItemId, await storage.createPresignedDownloadUrl(storageKey));
+        }),
+      );
+    }
+    return imageUrlByContentItemId;
   }
 
   // POST /tenant/assessments — create a standalone quiz/assessment. Always `type: "test"` (the
@@ -76,7 +110,7 @@ const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
         return sendCourseServiceError(reply, result.error);
       }
       const userById = await buildUserById(request.tenantDb, [request.user!.id]);
-      return reply.code(201).send({ success: true, data: toAssessmentRow(result.data, userById) });
+      return reply.code(201).send({ success: true, data: toAssessmentRow(result.data, userById, null) });
     },
   );
 
@@ -99,7 +133,8 @@ const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
           if (await isContentItemVisibleToCaller(request.tenantDb, request.user!.id, row.id)) visible.push(row);
         }
         const userById = await buildUserById(request.tenantDb, visible.flatMap((r) => [r.createdByUserId, r.updatedByUserId]));
-        return { success: true, data: visible.map((r) => toAssessmentRow(r, userById)) };
+        const imageUrlById = await resolveImageUrls(request.tenantDb, visible.map((r) => r.id));
+        return { success: true, data: visible.map((r) => toAssessmentRow(r, userById, imageUrlById.get(r.id) ?? null)) };
       }
 
       if (!(await userHasAnyPermission(request.tenantDb, request.user!.id, ["course.view", "course.manage"]))) {
@@ -111,7 +146,8 @@ const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
         .where(and(eq(contentItems.type, "test"), isNull(contentItems.courseId)))
         .orderBy(desc(contentItems.createdAt));
       const userById = await buildUserById(request.tenantDb, rows.flatMap((r) => [r.createdByUserId, r.updatedByUserId]));
-      return { success: true, data: rows.map((r) => toAssessmentRow(r, userById)) };
+      const imageUrlById = await resolveImageUrls(request.tenantDb, rows.map((r) => r.id));
+      return { success: true, data: rows.map((r) => toAssessmentRow(r, userById, imageUrlById.get(r.id) ?? null)) };
     },
   );
 
@@ -138,7 +174,8 @@ const tenantAssessmentRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
       const userById = await buildUserById(request.tenantDb, [item.createdByUserId, item.updatedByUserId]);
-      return { success: true, data: toAssessmentRow(item, userById) };
+      const imageUrlById = await resolveImageUrls(request.tenantDb, [item.id]);
+      return { success: true, data: toAssessmentRow(item, userById, imageUrlById.get(item.id) ?? null) };
     },
   );
 

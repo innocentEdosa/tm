@@ -617,6 +617,17 @@ select.field-input:not([multiple]) {
   @apply mt-1.5 text-sm text-muted;
 }
 
+/* ─── Table horizontal scroll (Mobile-First Adaptation) ──────────
+   Wraps every hand-rolled `<table>` in the app (settings/team/roles/departments, studio content
+   lists, platform tenants/forms, etc.) — `Card`'s own `overflow-hidden` would otherwise *clip* a
+   table wider than its container instead of letting it scroll. Inert on desktop: the table's
+   `min-w-full`/`w-full` already fits the (wide) card there, so `overflow-x: auto` never actually
+   engages and nothing about the current desktop rendering changes. */
+.table-scroll {
+  @apply w-full overflow-x-auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 /* ─── Status badges (pills) ───────────────────────────────────── */
 
 .badge {
@@ -674,4 +685,132 @@ select.field-input:not([multiple]) {
 
 .login-form-column {
   @apply flex flex-1 items-center justify-center px-6 py-12;
+}
+
+/* ════════════════════════════════════════════════════════════════
+   Responsive (Mobile-First Adaptation)
+   Everything below lives inside a `max-width` media query capped just under this file's existing
+   `lg` convention (1024px — already used by `.login-brand-panel`'s `lg:flex` above), so none of it
+   can ever match at today's desktop widths (>=1024px) — the desktop rendering produced by every rule
+   above this line is untouched. Breakpoints: mobile 375–767px, tablet 768–1023px, desktop >=1024px.
+   ════════════════════════════════════════════════════════════════ */
+
+/* ─── Shell navigation: off-canvas drawer below desktop width ────
+   `AppShell` (packages/ui) renders the hamburger/backdrop/close-button markup unconditionally, but
+   all three are desktop-inert here: the hamburger and close button default to `display: none` and
+   only switch on inside the `max-width: 1023.98px` query below; the backdrop only ever mounts in the
+   DOM while `mobileNavOpen` is true, which nothing below 1024px-gated UI can ever set. */
+.shell-sidebar-backdrop {
+  @apply fixed inset-0 z-40 bg-slate-900/40;
+  animation: drawer-overlay-fade-in 150ms ease-out;
+}
+@media (min-width: 1024px) {
+  .shell-sidebar-backdrop {
+    display: none;
+  }
+}
+
+.shell-sidebar-close-btn {
+  @apply ml-auto hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-secondary
+         transition-colors duration-200 cursor-pointer hover:bg-sidebar-hover hover:text-primary
+         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cta;
+}
+
+.shell-topbar-left {
+  @apply flex min-w-0 flex-1 items-center gap-2;
+}
+
+.shell-topbar-menu-btn {
+  @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-secondary
+         transition-colors duration-200 cursor-pointer hover:bg-slate-50 hover:text-primary
+         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cta;
+}
+@media (min-width: 1024px) {
+  .shell-topbar-menu-btn {
+    /* The sidebar is always visible at desktop width — nothing for this button to toggle. */
+    display: none;
+  }
+}
+
+@media (max-width: 1023.98px) {
+  .shell-sidebar-close-btn {
+    @apply flex;
+  }
+
+  /* Off-canvas: hidden by default, slid in via `data-open` (set from `AppShell`'s own
+     `mobileNavOpen` state). Unchanged above this breakpoint — `.shell-sidebar` stays the sticky,
+     always-visible panel its base rule (further up this file) already declares. */
+  .shell-sidebar {
+    position: fixed;
+    inset-block: 0;
+    left: 0;
+    z-index: 50;
+    transform: translateX(-100%);
+    transition: transform 220ms ease-out;
+    box-shadow: var(--shadow-card-lg);
+  }
+  .shell-sidebar[data-open="true"] {
+    transform: translateX(0);
+  }
+}
+
+/* ─── Shell content: tighter gutters below desktop width ───────── */
+@media (max-width: 1023.98px) {
+  .shell-topbar {
+    @apply px-4;
+  }
+  .shell-content {
+    @apply px-4 pt-4 pb-8;
+  }
+}
+@media (max-width: 767.98px) {
+  .shell-page-header-title {
+    @apply text-lg;
+  }
+}
+
+/* ─── Touch targets: comfortable tap size on phones ─────────────
+   Scoped to mobile only (<768px, not the full <1024px tablet range) — tablets already have enough
+   room that the existing desktop sizing is comfortable to tap as-is. */
+@media (max-width: 767.98px) {
+  .shell-nav-item,
+  .shell-nav-group-toggle {
+    min-height: 44px;
+  }
+  .modal-close-btn,
+  .shell-topbar-bell,
+  .shell-topbar-menu-btn,
+  .shell-sidebar-close-btn {
+    @apply h-11 w-11;
+  }
+}
+
+/* ─── Modal / Drawer: mobile-safe sizing ─────────────────────────
+   `.modal-panel` (`w-full max-w-md`) and `.drawer-panel` (`w-full max-w-md`) are already fluid —
+   nothing here changes their width. This only tightens the overlay's own edge padding and accounts
+   for iOS safe areas so a bottom/right/left panel's own controls never end up under a notch/home
+   indicator. */
+@media (max-width: 767.98px) {
+  .modal-overlay {
+    @apply p-3;
+  }
+}
+@media (max-width: 1023.98px) {
+  .drawer-panel[data-side="bottom"] {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .drawer-panel[data-side="right"],
+  .drawer-panel[data-side="left"] {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* ─── Overflow guard ──────────────────────────────────────────────
+   Belt-and-suspenders against any one-off element that's still wider than its mobile/tablet
+   container slipping through and forcing the whole page to scroll sideways — scoped below desktop
+   width only, so it can't mask (or hide the symptom of) a real overflow bug at >=1024px. */
+@media (max-width: 1023.98px) {
+  html {
+    overflow-x: hidden;
+  }
 }

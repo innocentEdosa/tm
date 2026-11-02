@@ -518,7 +518,7 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
   }
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <div className="mb-6">
           {/* Typography audit (2026-08-22): standardized onto `.shell-page-header-title` (20px) —
@@ -582,7 +582,8 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
               : "No business objectives yet."}
           </div>
         ) : (
-          <table className="w-full table-fixed divide-y divide-border text-sm">
+          <div className="table-scroll">
+          <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
             <colgroup>
               <col className="w-[32%]" />
               <col className="w-[18%]" />
@@ -663,6 +664,7 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 
@@ -717,7 +719,7 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
               <p className="mt-1 text-sm font-semibold text-primary">{viewTarget.categoryName ?? "—"}</p>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <p className="text-[13px] font-normal tracking-wide text-slate-500 uppercase">Due date</p>
                 <p className="mt-1 text-sm font-semibold text-primary">{formatDate(viewTarget.dueDate)}</p>
@@ -731,7 +733,7 @@ export default function BusinessObjectivesClient({ subdomain, canManage }: { sub
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <p className="text-[13px] font-normal tracking-wide text-slate-500 uppercase">Status</p>
                 <p className="mt-1">

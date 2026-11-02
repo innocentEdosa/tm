@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as Papa from "papaparse";
 import { CheckCircle2, FileUp, XCircle } from "lucide-react";
 import { Button, Modal } from "@tm/ui";
-import { startBulkImport, pollBulkImportJob, downloadCsv, type BulkImportResultRow } from "@/lib/team-bulk-import";
+import { downloadCsv, type BulkImportJob, type BulkImportResultRow, type StartBulkImportRow } from "@/lib/team-bulk-import";
 
 export interface BulkImportCustomField {
   fieldKey: string;
@@ -65,25 +65,38 @@ function guessMapping(header: string, customFields: BulkImportCustomField[]): Ma
   return customMatch ? `custom:${customMatch.fieldKey}` : "skip";
 }
 
+/** The two network calls this modal needs — injected rather than imported directly, so the exact
+ * same multi-step upload/map/preview/import/results flow below serves both callers: the tenant
+ * admin's own Settings → Team page (`lib/team-bulk-import.ts`'s `startBulkImport`/
+ * `pollBulkImportJob`, tenant-session-authenticated) and the Super Admin Tenant Console's "Import
+ * CSV" on a specific tenant's Members tab (`lib/platform-team-bulk-import.ts`'s
+ * `startTenantBulkImport`/`pollTenantBulkImportJob`, Super-Admin-session-authenticated, targeting
+ * the tenant by id instead of by subdomain cookie). Neither caller's own ids/subdomain need to be
+ * known in here at all — each just closes over whatever it needs when building this object. */
+export interface BulkImportApi {
+  start: (rows: StartBulkImportRow[]) => Promise<{ jobId: string }>;
+  poll: (jobId: string, onUpdate?: (job: BulkImportJob) => void) => Promise<BulkImportJob>;
+}
+
 /**
  * CSV Bulk Import of Team Members — a multi-step `Modal` (upload → map columns → preview & validate
- * → import & results), alongside the existing single "Add member" drawer
- * (`team-settings-client.tsx`). Client-side validation in the Preview step is cheap, fast feedback
- * only — the server (`POST /tenant-auth/team/bulk-import`) is the authoritative check, since it can
- * catch things this step can't (e.g. an email that's free within the file but already exists in the
- * tenant). Column mapping targets human-readable role/department *names*, not ids — the server
- * resolves those itself, mirroring what a CSV realistically contains.
+ * → import & results), alongside the existing single "Add member" drawer/modal each caller already
+ * has. Client-side validation in the Preview step is cheap, fast feedback only — the server is the
+ * authoritative check either way, since it can catch things this step can't (e.g. an email that's
+ * free within the file but already exists in the tenant). Column mapping targets human-readable
+ * role/department *names*, not ids — the server resolves those itself, mirroring what a CSV
+ * realistically contains.
  */
 export default function BulkImportModal({
   open,
   onClose,
-  subdomain,
+  api,
   tenantCustomFields,
   onImported,
 }: {
   open: boolean;
   onClose: () => void;
-  subdomain: string;
+  api: BulkImportApi;
   tenantCustomFields: BulkImportCustomField[];
   onImported: () => void;
 }) {
@@ -265,8 +278,7 @@ export default function BulkImportModal({
     setImportError(null);
     setImportProgress({ processed: 0, total: validRows.length });
     try {
-      const { jobId } = await startBulkImport(
-        subdomain,
+      const { jobId } = await api.start(
         validRows.map((r) => ({
           rowNumber: r.rowNumber,
           fullName: r.fullName,
@@ -276,7 +288,7 @@ export default function BulkImportModal({
           customFieldValues: Object.keys(r.customFieldValues).length > 0 ? r.customFieldValues : undefined,
         })),
       );
-      const job = await pollBulkImportJob(jobId, subdomain, (update) => {
+      const job = await api.poll(jobId, (update) => {
         if (!isMountedRef.current || importAttemptRef.current !== attempt) return;
         setImportProgress({ processed: update.processedRows, total: update.totalRows });
       });
@@ -434,6 +446,7 @@ export default function BulkImportModal({
             </p>
             {importError && <p className="banner-error mb-3">{importError}</p>}
             <div className="max-h-[340px] overflow-y-auto rounded-lg border border-border">
+              <div className="table-scroll">
               <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-slate-50">
                   <tr>
@@ -466,6 +479,7 @@ export default function BulkImportModal({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
           <div className="mt-6 flex justify-end">
@@ -496,6 +510,7 @@ export default function BulkImportModal({
               {failedCount > 0 ? `, ${failedCount} failed.` : "."}
             </p>
             <div className="max-h-[340px] overflow-y-auto rounded-lg border border-border">
+              <div className="table-scroll">
               <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-slate-50">
                   <tr>
@@ -526,6 +541,7 @@ export default function BulkImportModal({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
           <div className="mt-6 flex justify-between">

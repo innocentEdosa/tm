@@ -11,8 +11,8 @@ export default async function TnaExerciseDetailPage({ params }: { params: Promis
   const permissions = session.authenticated && !session.mustChangePassword ? session.permissions : [];
 
   const canManage = permissions.includes("tna.manage");
-  const canView = canManage || permissions.includes("tna.view");
+  const canView = canManage || permissions.includes("tna.view") || permissions.includes("tna.view.own_department");
   if (!canView) redirect("/strategy/training-needs-analysis");
 
-  return <TnaExerciseDetailClient subdomain={subdomain} exerciseId={exerciseId} canManage={canManage} />;
+  return <TnaExerciseDetailClient subdomain={subdomain} exerciseId={exerciseId} canManage={canManage} canCreateCourse={permissions.includes("course.manage")} />;
 }

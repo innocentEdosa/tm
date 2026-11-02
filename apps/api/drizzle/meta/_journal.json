@@ -1288,6 +1288,97 @@
       "when": 1789402172053,
       "tag": "0183_add_user_avatar_entity_type",
       "breakpoints": true
+    },
+    {
+      "idx": 184,
+      "version": "7",
+      "when": 1789411294426,
+      "tag": "0184_add_content_item_image_entity_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 185,
+      "version": "7",
+      "when": 1793440664001,
+      "tag": "0185_watery_deathstrike",
+      "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1793440664002,
+      "tag": "0186_rls_login_handoff_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 187,
+      "version": "7",
+      "when": 1793440664003,
+      "tag": "0187_lock_login_handoff_tokens_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 188,
+      "version": "7",
+      "when": 1793558408515,
+      "tag": "0188_training_need_approvers_comments",
+      "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1793558408516,
+      "tag": "0189_rls_training_need_approvers_comments",
+      "breakpoints": true
+    },
+    {
+      "idx": 190,
+      "version": "7",
+      "when": 1793558408517,
+      "tag": "0190_lock_training_need_approvers_comments_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1793612845992,
+      "tag": "0191_team_import_jobs_super_admin",
+      "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1793612845993,
+      "tag": "0192_super_admin_full_access_team_import_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1793613933422,
+      "tag": "0193_tna_capabilities",
+      "breakpoints": true
+    },
+    {
+      "idx": 194,
+      "version": "7",
+      "when": 1793613934422,
+      "tag": "0194_rls_tna_audit_events_reminders",
+      "breakpoints": true
+    },
+    {
+      "idx": 195,
+      "version": "7",
+      "when": 1793613935422,
+      "tag": "0195_lock_tna_audit_events_reminders_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 196,
+      "version": "7",
+      "when": 1793613936422,
+      "tag": "0196_seed_tna_view_department_permission",
+      "breakpoints": true
     }
   ]
 }

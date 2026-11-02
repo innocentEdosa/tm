@@ -146,6 +146,8 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<Course | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   const coursesQuery = useQuery({
     queryKey: ["courses", subdomain, statusFilter],
@@ -170,6 +172,45 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
       queryClient.invalidateQueries({ queryKey: ["courses", subdomain] });
     },
   });
+
+  // Bulk actions — no batch endpoint exists for either operation, so each selected course gets its
+  // own request in parallel; `/courses/:id/archive` (already used nowhere in the UI before this) is
+  // idempotent and needs no body, unlike a generic status PATCH.
+  const bulkDeleteMutation = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => tenantFetch(`/courses/${id}`, { method: "DELETE", subdomain }))),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["courses", subdomain] });
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+    },
+  });
+  const bulkArchiveMutation = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => tenantFetch(`/courses/${id}/archive`, { method: "POST", subdomain }))),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["courses", subdomain] });
+      setSelectedIds(new Set());
+    },
+  });
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  function toggleSelectAllOnPage() {
+    setSelectedIds((prev) => {
+      const allSelected = paged.length > 0 && paged.every((c) => prev.has(c.id));
+      const next = new Set(prev);
+      for (const c of paged) {
+        if (allSelected) next.delete(c.id);
+        else next.add(c.id);
+      }
+      return next;
+    });
+  }
 
   function toggleSort(field: SortField) {
     if (sortField === field) {
@@ -197,7 +238,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
   const paged = sorted.slice((page - 1) * DISPLAY_PAGE_SIZE, page * DISPLAY_PAGE_SIZE);
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader title="Contents" subtitle="Create and manage content across your organization" />
         {canManage && <CreateCourseMenu manualCreateHref="/studio/contents/create" />}
@@ -215,6 +256,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
             onChange={(e) => {
               setSearchQuery(e.target.value);
               setPage(1);
+              setSelectedIds(new Set());
             }}
           />
         </div>
@@ -227,6 +269,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
             onChange={(e) => {
               setStatusFilter(e.target.value as "" | CourseStatus);
               setPage(1);
+              setSelectedIds(new Set());
             }}
           >
             <option value="">All Statuses</option>
@@ -242,6 +285,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
             onChange={(e) => {
               setCategoryFilter(e.target.value);
               setPage(1);
+              setSelectedIds(new Set());
             }}
           >
             <option value="">All Category</option>
@@ -254,6 +298,27 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
         </div>
       </div>
 
+      {canManage && selectedIds.size > 0 && (
+        <div className="mt-4 flex items-center justify-between rounded-lg border border-border bg-slate-50 px-4 py-2.5">
+          <span className="text-sm font-medium text-primary">{selectedIds.size} selected</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="cursor-pointer text-sm font-medium text-secondary hover:text-primary hover:underline"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Clear
+            </button>
+            <Button size="sm" variant="outline" onClick={() => bulkArchiveMutation.mutate(Array.from(selectedIds))} isLoading={bulkArchiveMutation.isPending}>
+              Archive
+            </Button>
+            <Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" onClick={() => setBulkDeleteOpen(true)}>
+              Delete
+            </Button>
+          </div>
+        </div>
+      )}
+
       <Card className="mt-4 overflow-hidden p-0">
         {courses === null ? (
           <div className="p-8 text-center text-sm text-slate-500">Loading…</div>
@@ -264,9 +329,10 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
         ) : sorted.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">No courses match this filter.</div>
         ) : (
-          <table className="w-full table-fixed divide-y divide-border text-sm">
+          <div className="table-scroll">
+          <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
             <colgroup>
-              <col className="w-10" />
+              {canManage && <col className="w-10" />}
               <col className="w-[32%]" />
               <col className="w-[18%]" />
               <col className="w-[12%]" />
@@ -276,7 +342,20 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
             </colgroup>
             <thead className="bg-slate-50">
               <tr>
-                <th className="w-10 px-4 py-2" />
+                {canManage && (
+                  <th className="w-10 px-4 py-2">
+                    <input
+                      type="checkbox"
+                      className="cursor-pointer"
+                      aria-label="Select all on this page"
+                      checked={paged.length > 0 && paged.every((c) => selectedIds.has(c.id))}
+                      ref={(el) => {
+                        if (el) el.indeterminate = paged.some((c) => selectedIds.has(c.id)) && !paged.every((c) => selectedIds.has(c.id));
+                      }}
+                      onChange={toggleSelectAllOnPage}
+                    />
+                  </th>
+                )}
                 <th className="px-4 py-2 text-left">
                   <SortHeader label="Title" active={sortField === "title"} dir={sortDir} onClick={() => toggleSort("title")} />
                 </th>
@@ -302,9 +381,17 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                     router.push(canManage ? `/studio/contents/${course.id}/edit` : `/studio/contents/${course.id}`);
                   }}
                 >
-                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" className="cursor-pointer" aria-label={`Select ${course.title}`} />
-                  </td>
+                  {canManage && (
+                    <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        className="cursor-pointer"
+                        aria-label={`Select ${course.title}`}
+                        checked={selectedIds.has(course.id)}
+                        onChange={() => toggleSelect(course.id)}
+                      />
+                    </td>
+                  )}
                   <td className="px-4 py-3 text-sm font-medium text-primary" title={course.title}>
                     <div className="flex items-center gap-2.5">
                       {/* No fallback icon/color swatch when a course has no image — this list
@@ -356,6 +443,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 
@@ -376,6 +464,21 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
               }}
               isLoading={deleteMutation.isPending}
             >
+              Delete
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} title={`Delete ${selectedIds.size} course${selectedIds.size === 1 ? "" : "s"}?`}>
+        <div className="space-y-4">
+          <p className="text-sm text-secondary">This can&apos;t be undone. Are you sure you want to delete the selected courses?</p>
+          {bulkDeleteMutation.isError && <p className="banner-error">{(bulkDeleteMutation.error as Error).message}</p>}
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setBulkDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => bulkDeleteMutation.mutate(Array.from(selectedIds))} isLoading={bulkDeleteMutation.isPending}>
               Delete
             </Button>
           </div>

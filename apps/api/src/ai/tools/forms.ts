@@ -281,6 +281,9 @@ registerTool({
     if (!(await userHasAnyPermission(ctx.db, ctx.userId, ["tna.manage", "tna.view"]))) {
       throw new Error("You don't have permission to view Training Needs Analysis responses.");
     }
-    return listTnaResponseSubmissions(ctx.db, { exerciseId: input.exerciseId, exerciseTitleFilter: input.filter });
+    const { submissions, truncated } = await listTnaResponseSubmissions(ctx.db, { exerciseId: input.exerciseId, exerciseTitleFilter: input.filter });
+    // Respondents' email addresses are not needed to summarize answers, so they are not sent on to the
+    // model provider — name and department are enough to attribute a response.
+    return { submissions: submissions.map(({ respondentEmail: _respondentEmail, ...rest }) => rest), truncated };
   },
 });

@@ -51,7 +51,7 @@ export default function PlatformSettingsPage() {
   const theme = themeQuery.data?.theme ?? "navy";
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <PageHeader title="Platform Settings" subtitle="Controls that apply to every tenant and the platform dashboard." />
 
       <Card className="mt-6 max-w-xl">

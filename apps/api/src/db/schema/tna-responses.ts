@@ -48,6 +48,13 @@ export const tnaResponses = pgTable(
     // only meaningful once a response has been `approved` at least once.
     reopenedAt: timestamp("reopened_at", { withTimezone: true }),
     reopenedByUserId: uuid("reopened_by_user_id").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
+    // "Request revision": an approver or HR sends a submitted response back to its author as an
+    // editable draft with a note. Set while the response is back with the participant; cleared again
+    // when they resubmit. `status` is `draft` again in the meantime (approvals cleared), so
+    // `tna_responses_one_draft_per_assignment_unique` still means "at most one open form".
+    revisionRequestedAt: timestamp("revision_requested_at", { withTimezone: true }),
+    revisionRequestedByUserId: uuid("revision_requested_by_user_id").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
+    revisionNote: text("revision_note"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

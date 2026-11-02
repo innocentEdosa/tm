@@ -60,7 +60,7 @@ export default function PlatformCoursePerformancePanel({ courseId }: { courseId:
       <h2 className="text-lg font-semibold text-primary">Performance</h2>
       <p className="mb-6 text-sm text-muted">How many tenants have selected this course, and where each selection stands.</p>
 
-      <div className="mb-6 grid grid-cols-3 gap-4">
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <p className="text-xs font-semibold uppercase tracking-wide text-secondary">Tenants using this course</p>
           <p className="mt-1 text-2xl font-bold text-primary">{fulfilledCount}</p>

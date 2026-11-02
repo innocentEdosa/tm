@@ -3,6 +3,7 @@ import type { Db } from "../db/client";
 import { tnaExerciseTargets, type TnaTargetType } from "../db/schema/tna-exercises";
 import { departments } from "../db/schema/departments";
 import { userRoles } from "../db/schema/roles";
+import { collectSubtreeIds } from "../departments/department-hierarchy";
 import { users } from "../db/schema/users";
 
 export interface ResolvedTnaParticipant {
@@ -40,15 +41,21 @@ export async function resolveTnaParticipants(
   tenantDb: Db,
   tnaExerciseId: string,
   targetsAllDepartments: boolean,
+  includeSubdepartments = false,
 ): Promise<ResolveTnaParticipantsResult> {
   const targets = await tenantDb
     .select()
     .from(tnaExerciseTargets)
     .where(eq(tnaExerciseTargets.tnaExerciseId, tnaExerciseId));
 
-  const targetedDepartmentIds = targets
+  const directlyTargetedDepartmentIds = targets
     .filter((t) => t.targetType === "department")
     .map((t) => t.departmentId!);
+  // "Include sub-departments": each targeted department stands for its whole subtree, so one
+  // "Operations" target also reaches the managers of every department beneath it.
+  const targetedDepartmentIds = includeSubdepartments
+    ? Array.from(new Set((await Promise.all(directlyTargetedDepartmentIds.map((id) => collectSubtreeIds(tenantDb, id)))).flat()))
+    : directlyTargetedDepartmentIds;
   const targetedRoleIds = targets.filter((t) => t.targetType === "role").map((t) => t.roleId!);
   const directUserIds = targets.filter((t) => t.targetType === "user").map((t) => t.userId!);
 

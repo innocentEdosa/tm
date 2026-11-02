@@ -7,6 +7,8 @@ import { getTenantMembers } from "./get-tenant-members";
 import { resetMemberPassword } from "./reset-member-password";
 import { addTenantMember, type AddTenantMemberInput } from "./add-tenant-member";
 import { editTenantMember, type EditTenantMemberInput } from "./edit-tenant-member";
+import { createTenantBulkImportJob, listTenantBulkImportJobs, getTenantBulkImportJob } from "./bulk-import-tenant-members";
+import { runBulkImportJob, BULK_IMPORT_MAX_ROWS, type BulkImportRowInput } from "../tenant-auth/bulk-import-job-runner";
 import {
   createTenantRole,
   editTenantRole,
@@ -162,6 +164,96 @@ const superAdminTenantConsoleRoutes: FastifyPluginAsync = async (fastify) => {
         }
         throw err;
       }
+    },
+  );
+
+  // POST /tenants/:id/members/bulk-import — CSV Bulk Import of Team Members, Super Admin Tenant
+  // Console counterpart to `POST /tenant-auth/team/bulk-import` (tenant-team-routes.ts): a Super
+  // Admin managing a tenant from the console should be able to bulk-upload new members the same way
+  // a tenant admin can from Settings → Team, not just one at a time via the Add Member modal above.
+  // Same "insert job row, reply 202 immediately, run the slow row-processing/email-sending part in a
+  // detached background function" shape as the tenant-side route — `runBulkImportJob`
+  // (tenant-auth/bulk-import-job-runner.ts) is the exact same function both routes call, so a row
+  // added this way goes through identical role/department-name resolution, duplicate-email handling,
+  // and concurrent-batched invite emails. The only real difference is attribution: `invitedByUserId`
+  // is `null` here (a Super Admin has no tenant-scoped `users.id`) and the job row's `superAdminId`
+  // is set instead of `userId` (`team-import.ts`'s own doc comment).
+  fastify.post<{ Params: { id: string }; Body: { rows?: BulkImportRowInput[] } }>(
+    "/tenants/:id/members/bulk-import",
+    { preHandler: [requireSuperAdminSession] },
+    async (request, reply) => {
+      const rows = request.body?.rows ?? [];
+      if (rows.length === 0) {
+        return reply.code(422).send({ success: false, message: "No rows to import." });
+      }
+      if (rows.length > BULK_IMPORT_MAX_ROWS) {
+        return reply
+          .code(422)
+          .send({ success: false, message: `A single import supports up to ${BULK_IMPORT_MAX_ROWS} rows. Split this file and try again.` });
+      }
+
+      let job: { jobId: string; tenantName: string };
+      try {
+        job = await createTenantBulkImportJob(request.superAdminDb!, {
+          tenantId: request.params.id,
+          superAdminId: request.superAdmin!.id,
+          rows,
+        });
+      } catch (err) {
+        if (err instanceof TenantNotFoundError) {
+          return reply.code(404).send({ success: false, message: "Tenant not found" });
+        }
+        throw err;
+      }
+
+      reply.code(202).send({ success: true, data: { jobId: job.jobId } });
+
+      // Detached — deliberately not awaited (same reasoning as the tenant-side route's own doc
+      // comment: `request.superAdminDb`'s connection commits and is released back to the pool the
+      // instant `reply.send()` fires above, so this must open its own connections via
+      // `withTenantConnection` instead, which `runBulkImportJob` already does internally).
+      runBulkImportJob({
+        pool: fastify.pg.pool,
+        logger: fastify.log,
+        jobId: job.jobId,
+        tenantId: request.params.id,
+        invitedByUserId: null,
+        tenantName: job.tenantName,
+        rows,
+      }).catch((err) => fastify.log.error({ err, jobId: job.jobId }, "Super Admin bulk team import: background job rejected unexpectedly"));
+      // The handler already called `reply.send(...)` above, so it must hand the reply back — otherwise
+      // Fastify treats the undefined return value as a second send once an `onSend` hook is async
+      // (the tenant-context plugin commits the request's transaction there).
+      return reply;
+    },
+  );
+
+  // GET /tenants/:id/members/bulk-import/jobs — the console's own "is an import still running" check.
+  fastify.get<{ Params: { id: string }; Querystring: { status?: string } }>(
+    "/tenants/:id/members/bulk-import/jobs",
+    { preHandler: [requireSuperAdminSession] },
+    async (request) => {
+      const result = await listTenantBulkImportJobs(request.superAdminDb!, {
+        tenantId: request.params.id,
+        status: request.query.status,
+      });
+      return { success: true, data: result };
+    },
+  );
+
+  // GET /tenants/:id/members/bulk-import/jobs/:jobId — the console's own polling target.
+  fastify.get<{ Params: { id: string; jobId: string } }>(
+    "/tenants/:id/members/bulk-import/jobs/:jobId",
+    { preHandler: [requireSuperAdminSession] },
+    async (request, reply) => {
+      const job = await getTenantBulkImportJob(request.superAdminDb!, {
+        tenantId: request.params.id,
+        jobId: request.params.jobId,
+      });
+      if (!job) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+      return { success: true, data: job };
     },
   );
 

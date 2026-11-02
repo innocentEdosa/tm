@@ -7,6 +7,7 @@ import { ArrowLeft, Users, X, MessageSquare } from "lucide-react";
 import { Card, Badge, Button, Modal, Drawer, type BadgeProps } from "@tm/ui";
 import { useEffectiveForm, type FormField, getFieldAccentColor, resolveNamedOptionColor } from "@tm/form-builder";
 import { tenantFetch } from "@/lib/tenant-api-client";
+import { capitalizeFirst } from "@/lib/capitalize-first";
 import TargetPicker, { type TargetRef } from "@/app/_shared/tna/target-picker";
 
 type ApprovalStatus = "pending" | "under_review" | "approved";
@@ -16,6 +17,9 @@ interface AdminResponseSummary {
   status: "draft" | "submitted";
   submittedAt: string | null;
   approvalStatus: ApprovalStatus;
+  /** Set while the response is back with its author after a "request revision". */
+  revisionRequestedAt?: string | null;
+  revisionNote?: string | null;
   values: Record<string, unknown>;
 }
 
@@ -24,6 +28,8 @@ interface ApproverRow {
   userName: string;
   assignedAt: string;
   approvedAt: string | null;
+  /** False once the person has been deactivated — they can never approve, so HR should remove them. */
+  isActive?: boolean;
 }
 
 interface CommentRow {
@@ -237,7 +243,11 @@ function ApprovalSection({
   const queryClient = useQueryClient();
   const [newApprover, setNewApprover] = useState<TargetRef[]>([]);
   const [assignError, setAssignError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [reopenConfirmOpen, setReopenConfirmOpen] = useState(false);
+  const [revisionOpen, setRevisionOpen] = useState(false);
+  const [revisionNote, setRevisionNote] = useState("");
+  const [revisionError, setRevisionError] = useState<string | null>(null);
   // Once there's already at least one approver, the assign form starts collapsed behind an
   // "Assign approvers" text button instead — reviewing the existing list is the more common
   // reason to open this drawer than adding yet another approver. With zero approvers assigned
@@ -273,14 +283,22 @@ function ApprovalSection({
     mutationFn: async (userId: string) => {
       await tenantFetch(`/tna-responses/${responseId}/approvers/${userId}`, { method: "DELETE", subdomain });
     },
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError: (err: Error) => setActionError(err.message),
   });
 
   const approveMutation = useMutation({
     mutationFn: async () => {
       await tenantFetch(`/tna-responses/${responseId}/approvers/${currentUserId}/approve`, { method: "POST", subdomain });
     },
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError: (err: Error) => setActionError(err.message),
   });
 
   const reopenMutation = useMutation({
@@ -293,9 +311,23 @@ function ApprovalSection({
     },
   });
 
+  const revisionMutation = useMutation({
+    mutationFn: async () => {
+      await tenantFetch(`/tna-responses/${responseId}/request-revision`, { method: "POST", subdomain, body: { note: revisionNote } });
+    },
+    onSuccess: () => {
+      setRevisionOpen(false);
+      setRevisionNote("");
+      setRevisionError(null);
+      invalidate();
+    },
+    onError: (err: Error) => setRevisionError(err.message),
+  });
+
   if (approversQuery.isError) return null;
   const approvers = approversQuery.data?.data ?? [];
   const showAssignForm = assignFormOpen || approvers.length === 0;
+  const canRequestRevision = canManage || approvers.some((a) => a.userId === currentUserId);
 
   return (
     <div className="mt-6 border-t border-border pt-6">
@@ -304,12 +336,21 @@ function ApprovalSection({
           <h3 className="text-sm font-semibold text-primary">Approvers</h3>
           <Badge variant={APPROVAL_STATUS_BADGE[approvalStatus]}>{APPROVAL_STATUS_LABEL[approvalStatus]}</Badge>
         </div>
-        {canManage && approvalStatus === "approved" && (
-          <Button variant="secondary" onClick={() => setReopenConfirmOpen(true)}>
-            Reopen for review
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {canRequestRevision && (
+            <Button variant="secondary" onClick={() => setRevisionOpen(true)}>
+              Request revision
+            </Button>
+          )}
+          {canManage && approvalStatus === "approved" && (
+            <Button variant="secondary" onClick={() => setReopenConfirmOpen(true)}>
+              Reopen for review
+            </Button>
+          )}
+        </div>
       </div>
+
+      {actionError && <div className="banner-error mt-3">{actionError}</div>}
 
       <ul className="mt-3 space-y-2">
         {approvers.length === 0 && <p className="text-sm text-slate-500">No approvers assigned yet.</p>}
@@ -317,7 +358,12 @@ function ApprovalSection({
           <li key={approver.userId} className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
             <div className="min-w-0">
               <p className="truncate text-sm font-medium text-primary">{approver.userName}</p>
-              <p className="text-xs text-slate-500">{approver.approvedAt ? `Approved ${formatDateTime(approver.approvedAt)}` : "Waiting"}</p>
+              <p className="text-xs text-slate-500">
+                {approver.approvedAt ? `Approved ${formatDateTime(approver.approvedAt)}` : "Waiting"}
+              </p>
+              {approver.isActive === false && !approver.approvedAt && (
+                <p className="text-xs font-medium text-red-600">Deactivated — this person can no longer approve. Remove them to unblock this response.</p>
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-3">
               {approver.userId === currentUserId && !approver.approvedAt && (
@@ -370,6 +416,38 @@ function ApprovalSection({
           </Button>
         </div>
       )}
+
+      <Modal open={revisionOpen} onClose={() => setRevisionOpen(false)} title="Request a revision">
+        <div className="space-y-4">
+          <p className="text-sm text-secondary">
+            This sends the response back to its author as an editable draft and clears the approvals so far. They&apos;ll be notified with your note, and
+            you&apos;ll be asked to review again once they resubmit.
+          </p>
+          {revisionError && <div className="banner-error">{revisionError}</div>}
+          <div>
+            <label className="field-label" htmlFor="tna-revision-note">
+              What needs to change?
+            </label>
+            <textarea
+              id="tna-revision-note"
+              className="field-input"
+              rows={4}
+              maxLength={2000}
+              value={revisionNote}
+              onChange={(e) => setRevisionNote(e.target.value)}
+              placeholder="Be specific so the author knows what to update."
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setRevisionOpen(false)}>
+              Cancel
+            </Button>
+            <Button isLoading={revisionMutation.isPending} disabled={!revisionNote.trim()} onClick={() => revisionMutation.mutate()}>
+              Send back
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal open={reopenConfirmOpen} onClose={() => setReopenConfirmOpen(false)} title="Reopen for review?">
         <div className="space-y-4">
@@ -569,7 +647,7 @@ function ResponseReviewDrawer({
   responseQueryKey: QueryKey;
 }) {
   return (
-    <Drawer open={open} onClose={onClose} side="right" title={`Approvals & comments — ${title}`}>
+    <Drawer open={open} onClose={onClose} side="right" title={`Approvals & comments — ${capitalizeFirst(title)}`}>
       <CommentsSection responseId={response.id} subdomain={subdomain} />
       <ApprovalSection
         responseId={response.id}
@@ -635,6 +713,7 @@ export default function TnaResponseViewClient({
 
   const fields = effectiveForm?.steps.flatMap((s) => s.sections.flatMap((sec) => sec.fields)) ?? [];
   const submittedResponses = responseQuery.data?.responses.filter((r) => r.status === "submitted") ?? [];
+  const withParticipant = responseQuery.data?.responses.filter((r) => r.status === "draft" && r.revisionRequestedAt) ?? [];
 
   // Selecting a row IS the expansion now (no more per-card collapse/expand) — the first response is
   // selected automatically the first time data arrives, but only if nothing's selected yet, so this
@@ -692,6 +771,13 @@ export default function TnaResponseViewClient({
           </div>
         )}
       </header>
+
+      {withParticipant.length > 0 && (
+        <div className="border-b border-amber-300 bg-amber-50 px-8 py-2 text-sm text-amber-900">
+          {withParticipant.length === 1 ? "1 response is" : `${withParticipant.length} responses are`} back with the participant for revision
+          {withParticipant[0].revisionNote ? ` — “${withParticipant[0].revisionNote}”` : ""}. {withParticipant.length === 1 ? "It" : "They"} will return here once resubmitted.
+        </div>
+      )}
 
       {responseQuery.isPending ? (
         <main className="mx-auto w-full max-w-4xl px-8 py-8">

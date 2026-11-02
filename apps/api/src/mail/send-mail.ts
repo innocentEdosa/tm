@@ -52,13 +52,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * notification triggered regardless; a fresh email can always be re-triggered.
  */
 export async function sendMail(message: MailMessage): Promise<void> {
+  await trySendMail(message);
+}
+
+/** Same guarantee as `sendMail` (never throws), but reports whether delivery failed so a caller that
+ * wants to retry can. An unconfigured provider counts as "nothing to retry", not a failure. */
+export async function trySendMail(message: MailMessage): Promise<boolean> {
   if (!activeSender.isConfigured()) {
     console.warn(`Mail provider not configured — skipping email to ${message.to}`);
-    return;
+    return true;
   }
   try {
     await withTimeout(activeSender.send(message), SEND_TIMEOUT_MS);
+    return true;
   } catch (err) {
     console.error(`Failed to send email to ${message.to}:`, err);
+    return false;
   }
 }

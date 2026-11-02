@@ -1,5 +1,6 @@
 import Fastify, { FastifyError, FastifyInstance } from "fastify";
 import compress from "@fastify/compress";
+import rateLimit from "@fastify/rate-limit";
 import cors from "@fastify/cors";
 import postgres from "@fastify/postgres";
 import { createDb } from "./db/client";
@@ -20,9 +21,11 @@ import tenantTeamRoutes from "./tenant-auth/tenant-team-routes";
 import tenantDepartmentRoutes from "./departments/tenant-department-routes";
 import tenantFormRoutes from "./custom-fields/tenant-form-routes";
 import tenantTrainingNeedsRoutes from "./training-needs/tenant-training-needs-routes";
+import tenantTrainingNeedApprovalRoutes from "./training-needs/tenant-training-need-approval-routes";
 import tenantBusinessObjectivesRoutes from "./business-objectives/tenant-business-objectives-routes";
 import tenantTnaRoutes from "./tna/tenant-tna-routes";
 import tenantTnaApprovalRoutes from "./tna/tenant-tna-approval-routes";
+import tenantTnaInsightsRoutes from "./tna/tenant-tna-insights-routes";
 import publicTnaRoutes from "./tna/public-tna-routes";
 import tenantCourseRoutes from "./courses/tenant-course-routes";
 import tenantCourseAuthorRoutes from "./courses/tenant-course-author-routes";
@@ -80,6 +83,9 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   // particular return uncompressed JSON today, paying full transfer size on every request.
   await server.register(compress);
 
+  // Opt-in per route (`config.rateLimit`) — used on the unauthenticated, token-based public routes.
+  await server.register(rateLimit, { global: false });
+
   // Connects as the restricted `tm_app` (or equivalent) role — never DATABASE_URL, which is the
   // migration/owner role. See drizzle/README.md and apps/api/.env.example.
   await server.register(postgres, {
@@ -126,9 +132,11 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   await server.register(tenantDepartmentRoutes);
   await server.register(tenantFormRoutes);
   await server.register(tenantTrainingNeedsRoutes);
+  await server.register(tenantTrainingNeedApprovalRoutes);
   await server.register(tenantBusinessObjectivesRoutes);
   await server.register(tenantTnaRoutes);
   await server.register(tenantTnaApprovalRoutes);
+  await server.register(tenantTnaInsightsRoutes);
   await server.register(publicTnaRoutes);
   await server.register(tenantCourseRoutes);
   await server.register(tenantCourseAuthorRoutes);

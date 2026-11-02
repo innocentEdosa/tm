@@ -31,7 +31,7 @@ describe("TNA: permission gating (tna.manage / tna.view / assignment ownership)"
         method: "POST",
         url: "/tenant/tna-exercises",
         headers,
-        payload: { title: "Q1 Skills Review", endDate: "2026-01-31", targetsAllDepartments: true },
+        payload: { title: "Q1 Skills Review", endDate: "2099-12-31", targetsAllDepartments: true },
       });
       expect(create.statusCode).toBe(403);
     } finally {
@@ -56,7 +56,7 @@ describe("TNA: permission gating (tna.manage / tna.view / assignment ownership)"
         method: "POST",
         url: "/tenant/tna-exercises",
         headers: managerHeaders,
-        payload: { title: "Q1 Skills Review", endDate: "2026-01-31", targetsAllDepartments: true },
+        payload: { title: "Q1 Skills Review", endDate: "2099-12-31", targetsAllDepartments: true },
       });
       expect(created.statusCode).toBe(201);
       const exerciseId = created.json().data.id;

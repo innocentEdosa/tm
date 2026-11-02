@@ -1,10 +1,11 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { resolveTenantBySubdomain } from "../tenant-routing/resolve-tenant";
-import { hashPassword, verifyPassword, DUMMY_PASSWORD_HASH } from "../platform-auth/password";
+import { hashPassword } from "../platform-auth/password";
 import { generateSessionToken, hashSessionToken, sessionExpiryFromNow } from "../platform-auth/session";
 import { parseCookie, serializeTenantUserCookie, TENANT_USER_COOKIE_NAME } from "./cookies";
 import { requireTenantUserSession } from "./require-tenant-user-session";
+import { verifyTenantCredentials } from "./verify-credentials";
 import { sendPasswordResetEmail } from "./mailer";
 import { resolveEffectivePermissions } from "../permissions/effective-permissions";
 import { fileAttachments } from "../db/schema/file-attachments";
@@ -17,20 +18,10 @@ type UserRoleRow = {
 };
 
 const RESET_TOKEN_VALIDITY_MS = 60 * 60 * 1000; // 1 hour
+const HANDOFF_TOKEN_VALIDITY_MS = 60 * 1000; // 60 seconds — minted, redirected, and redeemed in one browser round trip
 
 const GENERIC_INVALID_CREDENTIALS = { success: false, message: "Invalid email or password" };
-const FAILED_LOGIN_THRESHOLD = 5;
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
-
-interface AuthenticatedUserRow {
-  id: string;
-  email: string;
-  password_hash: string | null;
-  must_change_password: boolean;
-  failed_login_count: number;
-  locked_until: Date | null;
-  archived_at: Date | null;
-}
+const GENERIC_INVALID_HANDOFF = { success: false, message: "This login link is invalid or has expired." };
 
 /** contracts/tenant-auth-api.md. `subdomain` is always a query param, never a body field
  * (research.md §4 addendum) — every route here independently re-resolves it via Spec 4's
@@ -59,72 +50,168 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
         await client.query("BEGIN");
         await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
 
-        const result = await client.query<AuthenticatedUserRow>(
-          `SELECT id, email, password_hash, must_change_password, failed_login_count, locked_until, archived_at
-           FROM users WHERE tenant_id = $1 AND email = $2`,
-          [tenantId, email],
-        );
-        const account = result.rows[0];
-
-        if (!account) {
-          // Timing-equalization (mirrors platform-auth's own precedent): run a dummy verification
-          // so response timing doesn't distinguish "unknown email" from "wrong password" (FR-009).
-          await verifyPassword(password, DUMMY_PASSWORD_HASH);
+        const outcome = await verifyTenantCredentials(client, tenantId, email, password);
+        if (outcome.outcome !== "success") {
           await client.query("COMMIT");
-          return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
-        }
-
-        // Spec 013 (archive capability) — an archived account cannot log in at all, mirroring the
-        // locked_until check's own pattern (rejected before password verification).
-        if (account.archived_at) {
-          await client.query("COMMIT");
-          return reply.code(401).send({ success: false, message: "This account has been archived." });
-        }
-
-        if (account.locked_until && account.locked_until > new Date()) {
-          const minutesRemaining = Math.ceil((account.locked_until.getTime() - Date.now()) / 60_000);
-          await client.query("COMMIT");
-          return reply.code(429).send({
-            success: false,
-            message: `Too many failed attempts. Try again in ${minutesRemaining} minutes.`,
-          });
-        }
-
-        const passwordValid = account.password_hash
-          ? await verifyPassword(password, account.password_hash)
-          : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => false);
-
-        if (!passwordValid) {
-          const newFailedCount = account.failed_login_count + 1;
-          const reachedThreshold = newFailedCount >= FAILED_LOGIN_THRESHOLD;
-          await client.query(
-            `UPDATE users SET failed_login_count = $1, locked_until = $2 WHERE id = $3`,
-            [
-              newFailedCount,
-              reachedThreshold ? new Date(Date.now() + LOCKOUT_DURATION_MS) : account.locked_until,
-              account.id,
-            ],
-          );
-          await client.query("COMMIT");
-          return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
+          switch (outcome.outcome) {
+            case "archived":
+              return reply.code(401).send({ success: false, message: "This account has been archived." });
+            case "locked":
+              return reply.code(429).send({
+                success: false,
+                message: `Too many failed attempts. Try again in ${outcome.minutesRemaining} minutes.`,
+              });
+            default:
+              return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
+          }
         }
 
         const token = generateSessionToken();
         await client.query(
           `INSERT INTO user_sessions (tenant_id, user_id, token_hash, expires_at)
            VALUES ($1, $2, $3, $4)`,
-          [tenantId, account.id, hashSessionToken(token), sessionExpiryFromNow()],
-        );
-        await client.query(
-          `UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = $1`,
-          [account.id],
+          [tenantId, outcome.account.id, hashSessionToken(token), sessionExpiryFromNow()],
         );
         await client.query("COMMIT");
 
         reply.header("set-cookie", serializeTenantUserCookie(token, 8 * 60 * 60));
         return reply.code(200).send({
           success: true,
-          data: { id: account.id, email: account.email, mustChangePassword: account.must_change_password },
+          data: {
+            id: outcome.account.id,
+            email: outcome.account.email,
+            mustChangePassword: outcome.account.mustChangePassword,
+          },
+        });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+  );
+
+  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string; password?: string } }>(
+    "/tenant-auth/login-handoff",
+    async (request, reply) => {
+      const subdomain = request.query.subdomain;
+      const email = request.body?.email?.trim().toLowerCase();
+      const password = request.body?.password;
+      if (!subdomain || !email || !password) {
+        return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
+      }
+
+      const resolved = await resolveTenantBySubdomain(fastify.pg.pool, subdomain);
+      if (resolved.state !== "valid" || !resolved.tenantId) {
+        return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
+      }
+      const tenantId = resolved.tenantId;
+
+      const client = await fastify.pg.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+
+        const outcome = await verifyTenantCredentials(client, tenantId, email, password);
+        if (outcome.outcome !== "success") {
+          await client.query("COMMIT");
+          switch (outcome.outcome) {
+            case "archived":
+              return reply.code(401).send({ success: false, message: "This account has been archived." });
+            case "locked":
+              return reply.code(429).send({
+                success: false,
+                message: `Too many failed attempts. Try again in ${outcome.minutesRemaining} minutes.`,
+              });
+            default:
+              return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
+          }
+        }
+
+        // No cookie is ever set here — the browser is still on the root domain, and
+        // tm_tenant_session is deliberately host-only (cookies.ts). This token is handed back in
+        // the JSON body instead, redeemed by /login-handoff/exchange once the browser has
+        // navigated to the tenant subdomain.
+        const token = generateSessionToken();
+        await client.query(
+          `INSERT INTO login_handoff_tokens (tenant_id, user_id, token_hash, expires_at)
+           VALUES ($1, $2, $3, $4)`,
+          [tenantId, outcome.account.id, hashSessionToken(token), new Date(Date.now() + HANDOFF_TOKEN_VALIDITY_MS)],
+        );
+        await client.query("COMMIT");
+        return reply.code(200).send({ success: true, data: { token } });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+  );
+
+  fastify.post<{ Querystring: { subdomain?: string }; Body: { token?: string } }>(
+    "/tenant-auth/login-handoff/exchange",
+    async (request, reply) => {
+      const subdomain = request.query.subdomain;
+      const token = request.body?.token;
+      if (!subdomain || !token) {
+        return reply.code(400).send({ success: false, message: "Invalid request" });
+      }
+
+      const resolved = await resolveTenantBySubdomain(fastify.pg.pool, subdomain);
+      if (resolved.state !== "valid" || !resolved.tenantId) {
+        return reply.code(401).send(GENERIC_INVALID_HANDOFF);
+      }
+      const tenantId = resolved.tenantId;
+
+      const client = await fastify.pg.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+
+        // Single atomic UPDATE...RETURNING, not a split SELECT-then-UPDATE — claims the token and
+        // marks it used in one statement so two concurrent redemptions (double-submit, back
+        // button) can never both succeed.
+        const claimed = await client.query<{ user_id: string }>(
+          `UPDATE login_handoff_tokens SET used_at = now()
+           WHERE token_hash = $1 AND tenant_id = $2 AND used_at IS NULL AND expires_at > now()
+           RETURNING user_id`,
+          [hashSessionToken(token), tenantId],
+        );
+        const claim = claimed.rows[0];
+        if (!claim) {
+          await client.query("COMMIT");
+          return reply.code(401).send(GENERIC_INVALID_HANDOFF);
+        }
+
+        const userResult = await client.query<{
+          id: string;
+          email: string;
+          must_change_password: boolean;
+          archived_at: Date | null;
+        }>(
+          `SELECT id, email, must_change_password, archived_at FROM users WHERE id = $1 AND tenant_id = $2`,
+          [claim.user_id, tenantId],
+        );
+        const account = userResult.rows[0];
+        if (!account || account.archived_at) {
+          await client.query("COMMIT");
+          return reply.code(401).send(GENERIC_INVALID_HANDOFF);
+        }
+
+        const sessionToken = generateSessionToken();
+        await client.query(
+          `INSERT INTO user_sessions (tenant_id, user_id, token_hash, expires_at)
+           VALUES ($1, $2, $3, $4)`,
+          [tenantId, account.id, hashSessionToken(sessionToken), sessionExpiryFromNow()],
+        );
+        await client.query("COMMIT");
+
+        reply.header("set-cookie", serializeTenantUserCookie(sessionToken, 8 * 60 * 60));
+        return reply.code(200).send({
+          success: true,
+          data: { mustChangePassword: account.must_change_password },
         });
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});

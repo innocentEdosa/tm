@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DndContext,
   closestCenter,
@@ -12,7 +12,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Card, Button, Drawer, Popover, PopoverMenuItem } from "@tm/ui";
+import { Card, Button, Drawer, Input, Popover, PopoverMenuItem } from "@tm/ui";
 import {
   GripVertical,
   Plus,
@@ -28,12 +28,13 @@ import {
   Copy,
   Trash2,
 } from "lucide-react";
-import { type ContentItemTarget, type ContentItemType, type ContentItem, type AssessmentQuestion, type AssessmentQuestionType } from "@/lib/course-api-types";
+import { type ContentItemTarget, type ContentItemType, type ContentItem, type AssessmentQuestion, type AssessmentQuestionType, type TenantFile } from "@/lib/course-api-types";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import { useOptionalSubdomain } from "@/lib/subdomain-context";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { useAutoSaveContentItem, type AutoSaveStatus } from "./use-autosave-content-item";
 import { FormCloseButton, LessonDetailsSection, SectionHeading } from "./lesson-form-sections";
+import AssessmentImagePanel from "./assessment-image-panel";
 import QuestionEditorPanel, { QUESTION_TYPE_LABELS, emptyQuestion } from "./quiz-question-editor";
 import BusinessObjectiveSelect from "./business-objective-select";
 import QuizResultsPanel from "./quiz-results-panel";
@@ -205,6 +206,7 @@ export default function QuizForm({
   questionsSidebarBottomOffsetPx = 0,
   saveNowRef,
   onSaveStatusChange,
+  contentItemImageUrl = null,
 }: {
   courseId: string;
   target: ContentItemTarget;
@@ -247,12 +249,20 @@ export default function QuizForm({
    * underneath the footer with no way to scroll further and reveal them. Defaults to 0 (no footer to
    * account for when uncontrolled). */
   questionsSidebarBottomOffsetPx?: number;
-  /** Lets a parent with its own header (the standalone assessment fullscreen editor's Save button)
-   * trigger an immediate, non-debounced save from outside, and reflect this form's save status in its
-   * own header — this form itself shows no save-status text either way (autosave is silent). Omit
-   * both for the default uncontrolled behavior — autosave alone, as before. */
-  saveNowRef?: React.MutableRefObject<(() => void) | null>;
+  /** Lets a parent with its own header (the standalone assessment fullscreen editor's Continue/Publish
+   * buttons) trigger an immediate, non-debounced save from outside, and reflect this form's save
+   * status in its own header — this form itself shows no save-status text either way (autosave is
+   * silent). Returns the save's own promise so a caller that also changes `status` in a separate
+   * request (Publish) can `await` this first — see the assignment site's own doc comment for why that
+   * ordering matters. Omit both for the default uncontrolled behavior — autosave alone, as before. */
+  saveNowRef?: React.MutableRefObject<(() => Promise<void>) | null>;
   onSaveStatusChange?: (status: AutoSaveStatus) => void;
+  /** The standalone assessment fullscreen editor's own cover image (Details tab), resolved server-side
+   * from this content item's `content_item_image` attachment — the parent already fetches this quiz's
+   * full row (which carries it) for its own header, so it's simplest passed straight through rather
+   * than refetched here. `null`/omitted (the default) for the uncontrolled, course-nested case, which
+   * has no image field of its own. */
+  contentItemImageUrl?: string | null;
 }) {
   const api = useCourseEditorApi();
   const subdomain = useOptionalSubdomain();
@@ -293,6 +303,35 @@ export default function QuizForm({
   const { status, savedItemId, scheduleSave, flushSave } = useAutoSaveContentItem(courseId, target, onCreated, editingItem?.id);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
 
+  // Assessment Builder Details tab's own cover image — same "upload immediately, no separate save
+  // step" behavior as the course thumbnail, just scoped to `uploadContentItemImage` instead of
+  // `uploadCourseImage`. `localImagePreview` shows the just-picked file instantly (an object URL)
+  // rather than waiting on the upload + a refetch to reflect what the admin already sees on screen.
+  const queryClient = useQueryClient();
+  const [imageUploading, setImageUploading] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [localImagePreview, setLocalImagePreview] = useState<string | null>(null);
+  async function handleImageFile(file: File | undefined) {
+    if (!file || !api.uploadContentItemImage || !savedItemId) return;
+    setImageError(null);
+    setLocalImagePreview(URL.createObjectURL(file));
+    setImageUploading(true);
+    try {
+      await api.uploadContentItemImage(savedItemId, file);
+      await queryClient.invalidateQueries({ queryKey: ["standalone-assessment", savedItemId, subdomain] });
+    } catch (err) {
+      setImageError((err as Error).message);
+    } finally {
+      setImageUploading(false);
+    }
+  }
+  async function handleReuseImage(file: TenantFile) {
+    if (!api.reuseContentItemImage || !savedItemId) return;
+    await api.reuseContentItemImage(savedItemId, file.id);
+    setLocalImagePreview(null);
+    await queryClient.invalidateQueries({ queryKey: ["standalone-assessment", savedItemId, subdomain] });
+  }
+
   const [titleTouched, setTitleTouched] = useState(false);
   const titleError = titleTouched && !title.trim() ? "Title is required" : undefined;
 
@@ -307,9 +346,15 @@ export default function QuizForm({
 
   useEffect(() => {
     if (!saveNowRef) return;
-    saveNowRef.current = () => {
+    // Returns the flush's own promise (not fire-and-forget) — the standalone assessment editor's
+    // Continue/Publish buttons `await` this before changing `status` in a separate request. Without
+    // that ordering, this PATCH (content only, no `status` field) can land AFTER a concurrent Publish
+    // request commits and get misread server-side as "an edit against an already-published item,"
+    // triggering the auto-revert-to-draft rule and silently undoing the very publish that just
+    // happened. Awaiting first guarantees this PATCH's own transaction is long done before Publish's
+    // ever starts.
+    saveNowRef.current = () =>
       flushSave({ type: "test" as ContentItemType, title, description: description || undefined, payload: { questions, settings } }).catch(() => {});
-    };
   });
 
   function saveQuestions(nextQuestions: AssessmentQuestion[]) {
@@ -461,7 +506,7 @@ export default function QuizForm({
   // Results itself, see `QuizFormTab`'s own doc comment) — Lesson Details only shows as its own tab
   // there, rather than always sitting above everything else the way it does uncontrolled.
   const isTabControlled = !!onTabChange;
-  const detailsSection = (
+  const lessonDetailsFields = (
     <LessonDetailsSection
       title={title}
       onTitleChange={(value) => {
@@ -477,6 +522,26 @@ export default function QuizForm({
       }}
     />
   );
+  // Same two-column `[300px_1fr]` layout as `create-course-client.tsx`'s own Course Overview step —
+  // the image on the left, the title/description fields taking the rest. Standalone assessments only
+  // (`api.supportsContentItemImage`) — the course-nested case has no image field of its own.
+  const detailsSection =
+    isTabControlled && api.supportsContentItemImage ? (
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr] lg:items-start">
+        <AssessmentImagePanel
+          imageUrl={localImagePreview ?? contentItemImageUrl}
+          uploading={imageUploading}
+          error={imageError}
+          disabled={!savedItemId}
+          disabledReason="Add a title first — an image can be uploaded once this assessment is saved."
+          onUpload={handleImageFile}
+          onReuse={handleReuseImage}
+        />
+        <div className="flex flex-col gap-3">{lessonDetailsFields}</div>
+      </div>
+    ) : (
+      lessonDetailsFields
+    );
 
   const settingsDrawer = (
     <Drawer open={settingsDrawerOpen} onClose={() => setSettingsDrawerOpen(false)} title="Settings">
@@ -607,11 +672,10 @@ export default function QuizForm({
             </div>
 
             {questions.length > 3 && (
-              <div className="relative shrink-0 px-3 pb-3">
-                <Search className="pointer-events-none absolute top-1/2 left-5.5 h-4 w-4 -translate-y-1/2 text-disabled" />
-                <input
+              <div className="shrink-0 px-3 pb-3">
+                <Input
                   type="text"
-                  className="field-input pl-8"
+                  prefixIcon={<Search className="h-4 w-4" aria-hidden="true" />}
                   placeholder="Search…"
                   value={questionSearch}
                   onChange={(e) => setQuestionSearch(e.target.value)}
@@ -738,11 +802,10 @@ export default function QuizForm({
         <div className="flex flex-col gap-4 md:flex-row">
           <div className="shrink-0 md:w-72">
             {questions.length > 3 && (
-              <div className="relative mb-3">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-disabled" />
-                <input
+              <div className="mb-3">
+                <Input
                   type="text"
-                  className="field-input pl-8"
+                  prefixIcon={<Search className="h-4 w-4" aria-hidden="true" />}
                   placeholder="Search questions…"
                   value={questionSearch}
                   onChange={(e) => setQuestionSearch(e.target.value)}

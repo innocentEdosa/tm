@@ -74,7 +74,7 @@ export default function DashboardHomeClient({ subdomain }: { subdomain: string }
     !!data && (data.courses.assignedCount > 0 || data.assessments.attemptedCount > 0 || data.participation.totalLearningTimeSeconds > 0);
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <PageHeader
         title="Welcome to your dashboard"
         subtitle="This is where your day-to-day tools will live. We're still building this out — check back soon."

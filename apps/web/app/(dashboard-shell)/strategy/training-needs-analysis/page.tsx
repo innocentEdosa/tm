@@ -9,7 +9,7 @@ export default async function TnaExercisesPage() {
   const permissions = session.authenticated && !session.mustChangePassword ? session.permissions : [];
 
   const canManage = permissions.includes("tna.manage");
-  const canView = canManage || permissions.includes("tna.view");
+  const canView = canManage || permissions.includes("tna.view") || permissions.includes("tna.view.own_department");
 
   // No redirect here even when !canView — a participant with a real assignment but no admin
   // permission still needs to reach this page (assignment-based visibility, same as "My Learning").

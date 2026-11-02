@@ -34,6 +34,28 @@ const tenantContextPlugin: FastifyPluginAsync = async (fastify) => {
     request.tenantDb = drizzle(client);
   });
 
+  // COMMIT before the response is sent (`onSend`), not after it (`onResponse`). Committing afterwards
+  // let a client act on a success response — fire its next request, or refetch — before the write was
+  // visible to other connections, so a fast follow-up read could miss what it had just created.
+  // Errors that reach `onError` are rolled back there first, which removes the client from the map,
+  // so this hook only ever commits requests that produced a normal (including 4xx) reply.
+  fastify.addHook("onSend", async (request, _reply, payload) => {
+    const client = tenantClients.get(request);
+    if (!client) return payload;
+    tenantClients.delete(request);
+    try {
+      await client.query("COMMIT");
+    } catch (err) {
+      // A failed COMMIT leaves the connection in an unknown state — discard it rather than pooling it.
+      client.release(err as Error);
+      throw err;
+    }
+    client.release();
+    return payload;
+  });
+
+  // Safety net: a reply that never went through `onSend` (e.g. a hijacked/aborted request) still
+  // gets its transaction closed and its connection returned.
   fastify.addHook("onResponse", async (request) => {
     const client = tenantClients.get(request);
     if (!client) return;

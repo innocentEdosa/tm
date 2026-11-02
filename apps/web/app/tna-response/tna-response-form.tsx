@@ -198,6 +198,9 @@ interface TnaResponseSummary {
   status: "draft" | "submitted";
   submittedAt: string | null;
   createdAt: string;
+  approvalStatus?: "pending" | "under_review" | "approved";
+  /** Set while the response is back with you because a reviewer asked for changes. */
+  revisionNote?: string | null;
   values: Record<string, unknown>;
 }
 
@@ -486,6 +489,9 @@ export default function TnaResponseForm({ subdomain, token }: { subdomain: strin
                 <h2 className="text-base font-semibold text-primary">{title}</h2>
                 {response.submittedAt && <p className="text-xs text-slate-500">Submitted {formatDateTime(response.submittedAt)}</p>}
                 <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                  <Badge variant={response.approvalStatus === "approved" ? "success" : response.approvalStatus === "under_review" ? "warning" : "neutral"}>
+                    {response.approvalStatus === "approved" ? "Approved" : response.approvalStatus === "under_review" ? "Under review" : "Awaiting review"}
+                    </Badge>
                   {badgeField && <Badge variant="warning">{String(response.values[badgeField.fieldKey])}</Badge>}
                   {employeesAffected !== null && (
                     <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
@@ -524,6 +530,14 @@ export default function TnaResponseForm({ subdomain, token }: { subdomain: strin
           </Card>
         );
       })}
+
+      {isEditing && assignment.responses.find((r) => r.id === activeResponseId)?.revisionNote && (
+        <div className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4">
+          <p className="text-sm font-semibold text-amber-900">Changes requested</p>
+          <p className="mt-1 text-sm whitespace-pre-wrap text-amber-900">{assignment.responses.find((r) => r.id === activeResponseId)?.revisionNote}</p>
+          <p className="mt-2 text-xs text-amber-800">Your previous answers are saved. Update what&apos;s needed and submit again.</p>
+        </div>
+      )}
 
       {isEditing && (
         <Card className="mt-6 p-6">

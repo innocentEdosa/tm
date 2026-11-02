@@ -13,6 +13,7 @@ import { CourseEditorApiProvider, useCourseEditorApi } from "@/lib/course-editor
 import { tenantCourseEditorApi } from "@/lib/course-editor-adapter";
 import type { CourseStatus, DeliveryMode, DurationUnit, TenantFile } from "@/lib/course-api-types";
 import { IMAGE_CONTENT_TYPES } from "@/lib/file-format";
+import { fetchCourseSourceContext, buildCourseDescriptionHtml, type CourseSource } from "@/lib/course-source-context";
 import CategoryCombobox from "@/app/(dashboard-shell)/studio/contents/category-combobox";
 import SettingsTab from "@/app/(dashboard-shell)/studio/contents/[courseId]/settings-tab";
 import ExistingFilePicker from "@/app/(dashboard-shell)/studio/contents/[courseId]/existing-file-picker";
@@ -260,7 +261,7 @@ function MediaPanel({
   );
 }
 
-function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) {
+function CreateCourseInner({ existingCourseId, source }: { existingCourseId?: string; source?: CourseSource }) {
   const router = useRouter();
   const subdomain = useSubdomain();
   const queryClient = useQueryClient();
@@ -317,6 +318,32 @@ function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) 
   const course = courseQuery.data;
 
   const lastStep = STEPS.length - 1;
+
+  // "Create course" from an approved Training Request / TNA response: pre-fill the new course's title and
+  // description from it. The description editor is uncontrolled (`defaultValue`), so bumping
+  // `prefillVersion` remounts it with the fetched text. Nothing is saved until the admin picks a
+  // category, same as any other new course.
+  const [prefillVersion, setPrefillVersion] = useState(0);
+  const [prefillError, setPrefillError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!source || existingCourseId) return;
+    let cancelled = false;
+    fetchCourseSourceContext(subdomain, source)
+      .then((ctx) => {
+        if (cancelled) return;
+        setTitle(ctx.title);
+        setDescription(buildCourseDescriptionHtml(ctx));
+        setPrefillVersion((v) => v + 1);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setPrefillError(`Couldn't load the source to pre-fill this course: ${err.message}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  // `source` is a fresh object each render; its identity fields are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(source), existingCourseId, subdomain]);
 
   useEffect(() => {
     if (!course) return;
@@ -521,7 +548,7 @@ function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) 
             own `px-8` land on the identical x as "Course thumbnail" regardless of viewport width —
             `mx-auto` centering a fixed-width block inside "Courses ... Create course" siblings can't
             guarantee that the way two equal flexible gutters can. */}
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)] items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)] items-start">
           <div className="flex items-center py-4 pl-6">
             <button
               type="button"
@@ -603,6 +630,7 @@ function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) 
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-8 pt-8 pb-28">
         {error && <p className="banner-error mb-6">{error}</p>}
+        {prefillError && <p className="banner-error mb-6">{prefillError}</p>}
 
         {currentStep === 0 && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr] lg:items-start">
@@ -647,7 +675,7 @@ function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) 
                   </label>
                   <p className="field-hint mt-0">Give learners a clear overview of what they&apos;ll learn, who the course is for, and what they should expect.</p>
                   <RichTextEditor
-                    key={courseId ?? "new"}
+                    key={`${courseId ?? "new"}-${prefillVersion}`}
                     id="create-course-description"
                     defaultValue={description}
                     onChange={(html) => {
@@ -888,12 +916,12 @@ function CreateCourseInner({ existingCourseId }: { existingCourseId?: string }) 
  * same step-based flow instead of the old tabbed editor. The old tabbed editor
  * (`(dashboard-shell)/studio/contents/[courseId]/*`) is intentionally left in place, unchanged.
  */
-export default function CreateCourseClient({ subdomain, courseId }: { subdomain: string; courseId?: string }) {
+export default function CreateCourseClient({ subdomain, courseId, source }: { subdomain: string; courseId?: string; source?: CourseSource }) {
   const api = tenantCourseEditorApi(subdomain);
   return (
     <SubdomainProvider subdomain={subdomain}>
       <CourseEditorApiProvider api={api}>
-        <CreateCourseInner existingCourseId={courseId} />
+        <CreateCourseInner existingCourseId={courseId} source={source} />
       </CourseEditorApiProvider>
     </SubdomainProvider>
   );

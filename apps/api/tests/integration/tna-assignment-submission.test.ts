@@ -6,6 +6,9 @@ import { seedTenant, seedUser, seedUserWithRole } from "../helpers/fixtures";
 import { closeTestPool, withTenantDb } from "../helpers/pg";
 import { departments } from "../../src/db/schema/departments";
 import { users } from "../../src/db/schema/users";
+import { tnaExercises } from "../../src/db/schema/tna-exercises";
+import { validTnaValues } from "../helpers/tna-values";
+import { eq } from "drizzle-orm";
 
 /** Save-progress / submit behavior on one of a participant's `tna_responses` rows (children of their
  * `tna_assignments` row — a department can have more than one training need, so an assignment can
@@ -28,10 +31,14 @@ describe("TNA: assignment save/submit", () => {
       method: "POST",
       url: "/tenant/tna-exercises",
       headers: adminHeaders,
-      payload: { title: "Submission Test", endDate, targets: [{ type: "department", departmentId: deptId }] },
+      payload: { title: "Submission Test", endDate: "2099-12-31", targets: [{ type: "department", departmentId: deptId }] },
     });
     const exerciseId = created.json().data.id;
     await server.inject({ method: "POST", url: `/tenant/tna-exercises/${exerciseId}/start`, headers: adminHeaders });
+    // Past deadlines are rejected at creation/Start — move the deadline directly to simulate overdue.
+    if (endDate !== "2099-12-31") {
+      await withTenantDb(tenantId, (db) => db.update(tnaExercises).set({ endDate }).where(eq(tnaExercises.id, exerciseId)));
+    }
     const assignments = await server.inject({ method: "GET", url: `/tenant/tna-exercises/${exerciseId}/assignments`, headers: adminHeaders });
     const assignmentId = assignments.json().data.find((a: { userId: string }) => a.userId === managerId).id;
     return { assignmentId, managerId, exerciseId };
@@ -79,7 +86,7 @@ describe("TNA: assignment save/submit", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${assignmentId}/responses/${responseId}/submit`,
         headers,
-        payload: { values: { skill_gaps: "Needs Excel training", priority: "High" } },
+        payload: { values: validTnaValues({ skill_gaps: "Needs Excel training", priority: "High" }) },
       });
       expect(submit.statusCode).toBe(200);
 
@@ -88,7 +95,7 @@ describe("TNA: assignment save/submit", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${assignmentId}/responses/${responseId}/submit`,
         headers,
-        payload: { values: { skill_gaps: "Different answer", priority: "Low" } },
+        payload: { values: validTnaValues({ skill_gaps: "Different answer", priority: "Low" }) },
       });
       expect(secondSubmit.statusCode).toBe(409);
 
@@ -123,7 +130,7 @@ describe("TNA: assignment save/submit", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${assignmentId}/responses/${firstId}/submit`,
         headers,
-        payload: { values: { skill_gaps: "First need", priority: "High" } },
+        payload: { values: validTnaValues({ skill_gaps: "First need", priority: "High" }) },
       });
 
       // Starting a second response is allowed once the first is locked.
@@ -136,7 +143,7 @@ describe("TNA: assignment save/submit", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${assignmentId}/responses/${secondId}/submit`,
         headers,
-        payload: { values: { skill_gaps: "Second need", priority: "Low" } },
+        payload: { values: validTnaValues({ skill_gaps: "Second need", priority: "Low" }) },
       });
       expect(secondSubmit.statusCode).toBe(200);
 
@@ -209,7 +216,7 @@ describe("TNA: assignment save/submit", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${assignmentId}/responses/${responseId}/submit`,
         headers,
-        payload: { values: { skill_gaps: "Too late", priority: "Low" } },
+        payload: { values: validTnaValues({ skill_gaps: "Too late", priority: "Low" }) },
       });
       expect(submit.statusCode).toBe(409);
     } finally {

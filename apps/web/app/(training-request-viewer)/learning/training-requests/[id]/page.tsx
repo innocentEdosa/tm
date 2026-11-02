@@ -15,20 +15,22 @@ export default async function ViewTrainingNeedPage({
   const permissions = session.authenticated && !session.mustChangePassword ? session.permissions : [];
 
   const canManageAll = permissions.includes("training_request.manage.all");
-  const canManageDepartment = permissions.includes("training_request.manage.department");
-  const canViewAll = permissions.includes("training_request.view.all");
-  const canViewDepartment = permissions.includes("training_request.view.department");
   const canApprove = permissions.includes("training_request.approve");
-  if (!canManageAll && !canManageDepartment && !canViewAll && !canViewDepartment && !canApprove) {
-    redirect("/learning/training-requests");
+  if (!session.authenticated || session.mustChangePassword) {
+    redirect("/tenant");
   }
+  // Deliberately NOT gated on a training_request.* permission here — someone with none (e.g. an
+  // approver assigned to this one request, arriving via a notification link) still needs to reach
+  // this page. The real gate is server-side: the detail/approver/comment endpoints 403/404 for a
+  // caller who has no permission AND isn't an assigned approver (or the creator, for comments).
 
   return (
     <TrainingNeedView
       subdomain={subdomain}
       trainingNeedId={id}
-      canManage={canManageAll || canManageDepartment}
-      canApprove={canApprove}
+      canApprove={canApprove || canManageAll}
+      canManageApprovals={canManageAll || canApprove}
+      currentUserId={session.id}
     />
   );
 }

@@ -40,11 +40,19 @@ export const NOTIFICATION_TYPES = [
   "tna_assignment_created",
   "training_request_submitted",
   "training_request_approved",
+  "training_request_approval_requested",
+  "training_request_commented",
+  "training_request_reopened",
   "quiz_result_available",
   "tna_approval_requested",
   "tna_response_approved",
   "tna_response_commented",
   "tna_response_reopened",
+  "tna_revision_requested",
+  "tna_response_resubmitted",
+  "tna_reminder",
+  "tna_deadline_escalation",
+  "tna_exercise_auto_closed",
 ] as const;
 
 /** Strict union — use this for anything that CREATES a notification (e.g.

@@ -47,7 +47,7 @@ function AttemptDrawer({ attemptId, onClose }: { attemptId: string; onClose: () 
               </Badge>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <StatCard label="Score" value={`${attempt.earnedPoints ?? 0}/${attempt.totalPoints ?? 0}`} />
               <StatCard label="Percentage" value={`${attempt.percentScore ?? 0}%`} />
               <StatCard label="Passing score" value={attempt.passingScorePercent != null ? `${attempt.passingScorePercent}%` : "—"} />

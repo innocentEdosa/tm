@@ -1,4 +1,5 @@
 import { buildServer } from "./server";
+import { startTnaScheduler } from "./tna/tna-scheduler";
 
 const PORT = parseInt(process.env.PORT ?? "3001", 10);
 
@@ -9,6 +10,7 @@ buildServer()
         server.log.error(err);
         process.exit(1);
       }
+      startTnaScheduler(server);
     });
   })
   .catch((err) => {

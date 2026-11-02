@@ -41,7 +41,7 @@ export default function FormsSettingsClient({ subdomain }: { subdomain: string }
   const filtered = definitions?.filter((d) => !trimmedSearch || d.name.toLowerCase().includes(trimmedSearch) || d.key.toLowerCase().includes(trimmedSearch)) ?? null;
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <PageHeader title="Forms" subtitle="Extend your organization's forms with your own fields, or hide ones you don't need." />
 
       {error && <div className="banner-error mt-4">{error}</div>}
@@ -54,6 +54,7 @@ export default function FormsSettingsClient({ subdomain }: { subdomain: string }
         ) : filtered.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">{search ? "No forms match your search." : "No forms yet."}</div>
         ) : (
+          <div className="table-scroll">
           <table className="min-w-full divide-y divide-border text-sm">
             <thead className="bg-slate-50">
               <tr>
@@ -74,6 +75,7 @@ export default function FormsSettingsClient({ subdomain }: { subdomain: string }
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
     </main>

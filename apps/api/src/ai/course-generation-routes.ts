@@ -365,6 +365,11 @@ const courseGenerationRoutes: FastifyPluginAsync = async (fastify) => {
           }
         })().catch((err) => fastify.log.error({ err }, "AI video generation: batched kickoff failed unexpectedly"));
       }
+
+      // The handler is async and already called `reply.send(...)` above, so it must hand the reply back
+      // — otherwise Fastify treats the (undefined) return value as a second send once any `onSend` hook
+      // is asynchronous (the tenant-context plugin's transaction commit is).
+      return reply;
     },
   );
 };

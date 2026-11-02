@@ -133,6 +133,10 @@ const videoGenerationRoutes: FastifyPluginAsync = async (fastify) => {
         avatarId: job.avatarId,
         voiceId: job.voiceId,
       }).catch((err) => fastify.log.error({ err, jobId: newJob.id }, "AI video generation: retry background job rejected unexpectedly"));
+      // The handler already called `reply.send(...)` above, so it must hand the reply back — otherwise
+      // Fastify treats the undefined return value as a second send once an `onSend` hook is async
+      // (the tenant-context plugin commits the request's transaction there).
+      return reply;
     },
   );
 };

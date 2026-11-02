@@ -41,6 +41,12 @@ const ALLOWLIST: Record<string, { contentTypes: string[]; maxSizeBytes: number }
     contentTypes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
     maxSizeBytes: 5 * 1024 * 1024, // 5 MB
   },
+  content_item_image: {
+    // Standalone Assessments — a courseless quiz's own cover image, same "one current image" pattern
+    // as `course` above (Assessment Builder Details tab).
+    contentTypes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
+    maxSizeBytes: 5 * 1024 * 1024, // 5 MB
+  },
   /** Video Lesson Upload — a course-editor lesson's own uploaded video, distinct from `content_item`'s
    * generic lesson-resource allowance above (images/PDF, 25 MB): a video is never a "resource," it's
    * the lesson's primary content, and needs both a much larger cap and a completely different

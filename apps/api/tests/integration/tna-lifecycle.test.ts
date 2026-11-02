@@ -5,6 +5,7 @@ import { seedTenant, seedUser, seedUserWithRole } from "../helpers/fixtures";
 import { closeTestPool, withTenantDb } from "../helpers/pg";
 import { departments } from "../../src/db/schema/departments";
 import { users } from "../../src/db/schema/users";
+import { validTnaValues } from "../helpers/tna-values";
 
 /** Full 5-state lifecycle (draft -> active -> closed -> under_review -> committed), every illegal
  * transition, the reopen endpoint (gap: no reopen existed before), and the commit completeness guard
@@ -316,7 +317,7 @@ describe("TNA: lifecycle transitions", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${managerAssignment.id}/responses/${managerResponse.json().data.id}/submit`,
         headers: managerHeaders,
-        payload: { values: { skill_gaps: "Needs Excel training", priority: "High" } },
+        payload: { values: validTnaValues({ skill_gaps: "Needs Excel training", priority: "High" }) },
       });
       expect(submit.statusCode).toBe(200);
 
@@ -386,7 +387,7 @@ describe("TNA: lifecycle transitions", () => {
           method: "POST",
           url: `/tenant/tna-assignments/${assignment.id}/responses/${response.json().data.id}/submit`,
           headers: participantHeaders,
-          payload: { values: { skill_gaps: "Gap", priority: "Low" } },
+          payload: { values: validTnaValues({ skill_gaps: "Gap", priority: "Low" }) },
         });
         expect(submit.statusCode).toBe(200);
       }

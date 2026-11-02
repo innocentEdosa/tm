@@ -158,12 +158,12 @@ export default function PlatformCourseDetailPage() {
           </div>
         )}
 
-        <div className="mb-6 flex gap-6 border-b border-border">
+        <div className="mb-6 flex gap-6 overflow-x-auto border-b border-border">
           {TOP_TABS.map((t) => (
             <button
               key={t.id}
               type="button"
-              className={`-mb-px cursor-pointer border-b-2 pb-3 text-xs font-semibold tracking-wide capitalize ${
+              className={`-mb-px shrink-0 cursor-pointer border-b-2 pb-3 text-xs font-semibold tracking-wide whitespace-nowrap capitalize ${
                 tab === t.id ? "border-accent text-primary" : "border-transparent text-muted hover:text-primary"
               }`}
               onClick={() => setTab(t.id)}

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -31,6 +31,7 @@ import {
   Layers,
   Route,
   TrendingUp,
+  Menu,
 } from "lucide-react";
 
 type IconComponent = React.ComponentType<{ className?: string }>;
@@ -174,6 +175,38 @@ export function AppShell({
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState("");
 
+  // Mobile/tablet nav drawer (Mobile-First Adaptation) — below desktop width (<1024px) `.shell-
+  // sidebar` is an off-canvas panel (globals.css), toggled by this state via the hamburger button in
+  // the topbar. At >=1024px `data-open` has no matching CSS rule at all, so the sidebar stays exactly
+  // the always-visible sticky panel it already was — this state simply doesn't do anything there.
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // A route change is the one thing that should always close the drawer, regardless of how it was
+  // opened — covers both a tapped nav Link and the back/forward browser buttons.
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
+
+  // Escape closes the drawer, mirroring Modal/Drawer's own existing Escape-to-close behavior.
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [mobileNavOpen]);
+
+  // Lock background scroll while the drawer covers the content, same as Modal/Drawer's own overlay.
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [mobileNavOpen]);
+
   function handleSearchSubmit(event: React.FormEvent) {
     event.preventDefault();
     topbar?.onSearch?.(searchQuery);
@@ -265,10 +298,32 @@ export function AppShell({
 
   return (
     <div className="shell">
-      <aside className="shell-sidebar" aria-label="Primary">
+      {/* Backdrop only ever renders while the drawer is open — on desktop (>=1024px) the drawer
+         state never flips to open in practice (nothing below sets it besides the hamburger button,
+         which CSS hides there), and the backdrop itself is force-hidden at that width anyway
+         (globals.css), so this never shows up on the preserved desktop layout. */}
+      {mobileNavOpen && (
+        <div
+          className="shell-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      <aside className="shell-sidebar" data-open={mobileNavOpen} aria-label="Primary">
         <div className="shell-sidebar-brand">
           <div className="shell-sidebar-mark">{appMarkLabel}</div>
           <span className="shell-sidebar-wordmark">{appName}</span>
+          {/* Mobile/tablet-only close affordance for the off-canvas drawer — CSS hides it at
+             >=1024px (same rule that hides `.shell-topbar-menu-btn`), where the sidebar has nothing
+             to close. */}
+          <button
+            type="button"
+            className="shell-sidebar-close-btn"
+            aria-label="Close navigation"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         {workspaceLabel && (
@@ -332,32 +387,47 @@ export function AppShell({
 
       <div className="shell-main">
         <header className="shell-topbar">
-          {SHOW_TOPBAR_SEARCH ? (
-            <form className="shell-topbar-search" role="search" onSubmit={handleSearchSubmit}>
-              <input
-                type="search"
-                className="shell-topbar-search-input"
-                placeholder={topbar?.searchPlaceholder ?? "Search"}
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-              />
-              {searchQuery.length > 0 && (
-                <button
-                  type="button"
-                  className="shell-topbar-search-clear-btn"
-                  aria-label="Clear search"
-                  onClick={() => setSearchQuery("")}
-                >
-                  <X className="h-3.5 w-3.5" />
+          <div className="shell-topbar-left">
+            {/* Hamburger — CSS-hidden at >=1024px (globals.css), where the sidebar is always
+               visible and has nothing to toggle. Opens the same off-canvas `.shell-sidebar` the
+               close button inside it (and the backdrop) both collapse again. */}
+            <button
+              type="button"
+              className="shell-topbar-menu-btn"
+              aria-label="Open navigation"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <Menu className="h-4.5 w-4.5" />
+            </button>
+
+            {SHOW_TOPBAR_SEARCH ? (
+              <form className="shell-topbar-search" role="search" onSubmit={handleSearchSubmit}>
+                <input
+                  type="search"
+                  className="shell-topbar-search-input"
+                  placeholder={topbar?.searchPlaceholder ?? "Search"}
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                />
+                {searchQuery.length > 0 && (
+                  <button
+                    type="button"
+                    className="shell-topbar-search-clear-btn"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button type="submit" className="shell-topbar-search-btn" aria-label="Search">
+                  <Search className="h-3.5 w-3.5" />
                 </button>
-              )}
-              <button type="submit" className="shell-topbar-search-btn" aria-label="Search">
-                <Search className="h-3.5 w-3.5" />
-              </button>
-            </form>
-          ) : (
-            <div />
-          )}
+              </form>
+            ) : (
+              <div />
+            )}
+          </div>
 
           <div className="shell-topbar-actions">
             {topbar?.notificationsSlot}

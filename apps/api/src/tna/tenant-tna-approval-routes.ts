@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
-import { eq, and, asc } from "drizzle-orm";
+import { eq, and, asc, ne } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
-import { requireAnyPermission, listUsersWithPermission } from "../permissions/require-permission";
+import { requireAnyPermission, listUsersWithPermission, userHasAnyPermission } from "../permissions/require-permission";
 import { tnaResponses } from "../db/schema/tna-responses";
 import { tnaResponseApprovers } from "../db/schema/tna-response-approvers";
 import { tnaResponseComments } from "../db/schema/tna-response-comments";
@@ -10,6 +10,11 @@ import { tnaExercises } from "../db/schema/tna-exercises";
 import { users } from "../db/schema/users";
 import { createNotification, createNotifications, truncateForNotification } from "../notifications/notification-service";
 import { isResponseApproverOrManager, recomputeResponseApprovalStatus } from "./tna-shared";
+import { runInSavepoint } from "../db/run-in-savepoint";
+import { recordTnaAudit } from "./tna-audit";
+import { prepareTnaAssignmentEmails, dispatchTnaAssignmentEmails } from "./tna-assignment-mailer";
+import { generateSessionToken, hashSessionToken } from "../platform-auth/session";
+import { isExerciseOpenForSubmission } from "./tna-shared";
 import type { Db } from "../db/client";
 
 interface ResponseContext {
@@ -18,7 +23,22 @@ interface ResponseContext {
   assignmentUserId: string;
   exerciseId: string;
   exerciseTitle: string;
+  exerciseStatus: string;
+  exerciseEndDate: string;
   exerciseCreatedByUserId: string | null;
+}
+
+async function canManage(tenantDb: Db, userId: string): Promise<boolean> {
+  return userHasAnyPermission(tenantDb, userId, ["tna.manage"]);
+}
+
+const COMMITTED_MESSAGE = "This exercise has been committed, so its responses can no longer be reviewed.";
+
+/** Row-locks the response for the rest of the request's transaction, so two approvers acting at the
+ * same moment recompute the approval status one after the other (each seeing the other's approval)
+ * instead of both seeing "still waiting" and losing the "fully approved" notification. */
+async function lockResponse(tenantDb: Db, responseId: string): Promise<void> {
+  await tenantDb.select({ id: tnaResponses.id }).from(tnaResponses).where(eq(tnaResponses.id, responseId)).for("update");
 }
 
 /** Every route below needs the same handful of facts about a response's parent assignment/exercise
@@ -33,6 +53,8 @@ async function getResponseContext(tenantDb: Db, responseId: string): Promise<Res
       assignmentUserId: tnaAssignments.userId,
       exerciseId: tnaExercises.id,
       exerciseTitle: tnaExercises.title,
+      exerciseStatus: tnaExercises.status,
+      exerciseEndDate: tnaExercises.endDate,
       exerciseCreatedByUserId: tnaExercises.createdByUserId,
     })
     .from(tnaResponses)
@@ -86,6 +108,7 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
           userName: users.fullName,
           assignedAt: tnaResponseApprovers.assignedAt,
           approvedAt: tnaResponseApprovers.approvedAt,
+          archivedAt: users.archivedAt,
         })
         .from(tnaResponseApprovers)
         .innerJoin(users, eq(users.id, tnaResponseApprovers.userId))
@@ -99,6 +122,8 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
           userName: r.userName,
           assignedAt: r.assignedAt.toISOString(),
           approvedAt: r.approvedAt ? r.approvedAt.toISOString() : null,
+          // A deactivated approver can never approve — surfaced so HR can remove them and unblock the response.
+          isActive: !r.archivedAt,
         })),
       };
     },
@@ -117,9 +142,14 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
       if (ctx.status !== "submitted") {
         return reply.code(422).send({ success: false, message: "Only a submitted response can have approvers assigned." });
       }
+      if (ctx.exerciseStatus === "committed") return reply.code(409).send({ success: false, message: COMMITTED_MESSAGE });
 
       const userId = request.body?.userId;
       if (!userId) return reply.code(400).send({ success: false, message: "userId is required" });
+      if (userId === ctx.assignmentUserId) {
+        return reply.code(422).send({ success: false, message: "The person who wrote this response can't be its approver." });
+      }
+      await lockResponse(request.tenantDb, responseId);
 
       const [user] = await request.tenantDb.select({ id: users.id, fullName: users.fullName, archivedAt: users.archivedAt }).from(users).where(eq(users.id, userId));
       if (!user) return reply.code(422).send({ success: false, message: "User not found" });
@@ -137,9 +167,18 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
         .returning();
 
       const approvalStatus = await recomputeResponseApprovalStatus(request.tenantDb, responseId);
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: ctx.exerciseId,
+        assignmentId: ctx.assignmentId,
+        responseId,
+        actorUserId: request.user!.id,
+        action: "approver_assigned",
+        details: { approverUserId: userId },
+      });
 
-      try {
-        await createNotification(request.tenantDb, {
+      await runInSavepoint(request.tenantDb, "Failed to create TNA approval-requested notification", () =>
+        createNotification(request.tenantDb, {
           tenantId: request.user!.tenantId,
           recipientId: userId,
           type: "tna_approval_requested",
@@ -147,10 +186,8 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
           message: `You've been asked to review a response to "${truncateForNotification(ctx.exerciseTitle)}".`,
           metadata: { entityType: "tna_response", entityId: responseId },
           actionUrl: responseActionUrl(ctx),
-        });
-      } catch (err) {
-        console.error("Failed to create TNA approval-requested notification:", err);
-      }
+        }),
+      );
 
       return reply.code(201).send({
         success: true,
@@ -169,12 +206,23 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
       const { responseId, userId } = request.params;
       const ctx = await getResponseContext(request.tenantDb, responseId);
       if (!ctx) return reply.code(404).send({ success: false, message: "Not found" });
+      if (ctx.exerciseStatus === "committed") return reply.code(409).send({ success: false, message: COMMITTED_MESSAGE });
+      await lockResponse(request.tenantDb, responseId);
 
       const deleted = await request.tenantDb
         .delete(tnaResponseApprovers)
         .where(and(eq(tnaResponseApprovers.responseId, responseId), eq(tnaResponseApprovers.userId, userId)))
         .returning({ id: tnaResponseApprovers.id });
       if (deleted.length === 0) return reply.code(404).send({ success: false, message: "Not found" });
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: ctx.exerciseId,
+        assignmentId: ctx.assignmentId,
+        responseId,
+        actorUserId: request.user!.id,
+        action: "approver_removed",
+        details: { approverUserId: userId },
+      });
 
       const approvalStatus = await recomputeResponseApprovalStatus(request.tenantDb, responseId);
       return { success: true, data: { approvalStatus } };
@@ -195,6 +243,13 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
       if (request.user!.id !== userId) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
+      const approveCtx = await getResponseContext(request.tenantDb, responseId);
+      if (!approveCtx) return reply.code(404).send({ success: false, message: "Not found" });
+      if (approveCtx.exerciseStatus === "committed") return reply.code(409).send({ success: false, message: COMMITTED_MESSAGE });
+      if (approveCtx.status !== "submitted") {
+        return reply.code(409).send({ success: false, message: "This response is back with its author for changes and can't be approved until it is resubmitted." });
+      }
+      await lockResponse(request.tenantDb, responseId);
 
       const [approverRow] = await request.tenantDb
         .select({ id: tnaResponseApprovers.id, approvedAt: tnaResponseApprovers.approvedAt })
@@ -205,28 +260,32 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
 
       await request.tenantDb.update(tnaResponseApprovers).set({ approvedAt: new Date() }).where(eq(tnaResponseApprovers.id, approverRow.id));
       const approvalStatus = await recomputeResponseApprovalStatus(request.tenantDb, responseId);
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: approveCtx.exerciseId,
+        assignmentId: approveCtx.assignmentId,
+        responseId,
+        actorUserId: request.user!.id,
+        action: "response_approved",
+        details: { overall: approvalStatus },
+      });
 
       if (approvalStatus === "approved") {
-        const ctx = await getResponseContext(request.tenantDb, responseId);
-        if (ctx) {
-          const managers = await listUsersWithPermission(request.tenantDb, "tna.manage");
-          const recipientIds = new Set<string>(managers.map((m) => m.id));
-          if (recipientIds.size === 0 && ctx.exerciseCreatedByUserId) recipientIds.add(ctx.exerciseCreatedByUserId);
-          if (ctx.assignmentUserId) recipientIds.add(ctx.assignmentUserId);
-          try {
-            await createNotifications(request.tenantDb, {
-              tenantId: request.user!.tenantId,
-              recipientIds: Array.from(recipientIds),
-              type: "tna_response_approved",
-              title: "Training Needs Analysis response fully approved",
-              message: `A response to "${truncateForNotification(ctx.exerciseTitle)}" has been approved by every assigned approver.`,
-              metadata: { entityType: "tna_response", entityId: responseId },
-              actionUrl: responseActionUrl(ctx),
-            });
-          } catch (err) {
-            console.error("Failed to create TNA response-approved notifications:", err);
-          }
-        }
+        const managers = await listUsersWithPermission(request.tenantDb, "tna.manage");
+        const recipientIds = new Set<string>(managers.map((m) => m.id));
+        if (recipientIds.size === 0 && approveCtx.exerciseCreatedByUserId) recipientIds.add(approveCtx.exerciseCreatedByUserId);
+        if (approveCtx.assignmentUserId) recipientIds.add(approveCtx.assignmentUserId);
+        await runInSavepoint(request.tenantDb, "Failed to create TNA response-approved notifications", () =>
+          createNotifications(request.tenantDb, {
+            tenantId: request.user!.tenantId,
+            recipientIds: Array.from(recipientIds),
+            type: "tna_response_approved",
+            title: "Training Needs Analysis response fully approved",
+            message: `A response to "${truncateForNotification(approveCtx.exerciseTitle)}" has been approved by every assigned approver.`,
+            metadata: { entityType: "tna_response", entityId: responseId },
+            actionUrl: responseActionUrl(approveCtx),
+          }),
+        );
       }
 
       return { success: true, data: { approvalStatus } };
@@ -245,6 +304,9 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
       const ctx = await getResponseContext(request.tenantDb, responseId);
       if (!ctx) return reply.code(404).send({ success: false, message: "Not found" });
 
+      if (ctx.exerciseStatus === "committed") return reply.code(409).send({ success: false, message: COMMITTED_MESSAGE });
+      await lockResponse(request.tenantDb, responseId);
+
       const [current] = await request.tenantDb.select({ approvalStatus: tnaResponses.approvalStatus }).from(tnaResponses).where(eq(tnaResponses.id, responseId));
       if (!current || current.approvalStatus !== "approved") {
         return reply.code(409).send({ success: false, message: "Only a fully approved response can be reopened for review." });
@@ -259,22 +321,128 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
         .where(eq(tnaResponses.id, responseId));
 
       const approvalStatus = await recomputeResponseApprovalStatus(request.tenantDb, responseId);
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: ctx.exerciseId,
+        assignmentId: ctx.assignmentId,
+        responseId,
+        actorUserId: request.user!.id,
+        action: "response_reopened",
+      });
 
-      try {
-        await createNotifications(request.tenantDb, {
+      // The participant is told too — they were notified when it was approved.
+      const reopenRecipients = new Set<string>(approverIds);
+      if (ctx.assignmentUserId) reopenRecipients.add(ctx.assignmentUserId);
+      reopenRecipients.delete(request.user!.id);
+      await runInSavepoint(request.tenantDb, "Failed to create TNA response-reopened notifications", () =>
+        createNotifications(request.tenantDb, {
           tenantId: request.user!.tenantId,
-          recipientIds: approverIds,
+          recipientIds: Array.from(reopenRecipients),
           type: "tna_response_reopened",
           title: "Training Needs Analysis response reopened for review",
-          message: `A response to "${truncateForNotification(ctx.exerciseTitle)}" you approved has been reopened — please review it again.`,
+          message: `A response to "${truncateForNotification(ctx.exerciseTitle)}" has been reopened for review.`,
           metadata: { entityType: "tna_response", entityId: responseId },
           actionUrl: responseActionUrl(ctx),
-        });
-      } catch (err) {
-        console.error("Failed to create TNA response-reopened notifications:", err);
-      }
+        }),
+      );
 
       return { success: true, data: { approvalStatus } };
+    },
+  );
+
+  // POST /tenant/tna-responses/:responseId/request-revision — { note }. An assigned approver or a
+  // `tna.manage` holder sends a submitted response back to its author as an editable draft: approvals
+  // are cleared (the approver list itself is kept), the note is recorded as a comment and shown to the
+  // participant, and a fresh no-login link is emailed (the old one is retired). The participant
+  // resubmits through the normal submit route, which re-notifies the approvers. Only possible while the
+  // exercise can still accept responses — otherwise the participant could never act on it.
+  fastify.post<{ Params: { responseId: string }; Body: { note?: string } }>(
+    "/tenant/tna-responses/:responseId/request-revision",
+    { preHandler: [requireTenantUserSession()] },
+    async (request, reply) => {
+      const { responseId } = request.params;
+      const ctx = await getResponseContext(request.tenantDb, responseId);
+      if (!ctx) return reply.code(404).send({ success: false, message: "Not found" });
+
+      const isManager = await canManage(request.tenantDb, request.user!.id);
+      const [approverRow] = await request.tenantDb
+        .select({ id: tnaResponseApprovers.id })
+        .from(tnaResponseApprovers)
+        .where(and(eq(tnaResponseApprovers.responseId, responseId), eq(tnaResponseApprovers.userId, request.user!.id)));
+      if (!isManager && !approverRow) return reply.code(404).send({ success: false, message: "Not found" });
+
+      if (ctx.exerciseStatus === "committed") return reply.code(409).send({ success: false, message: COMMITTED_MESSAGE });
+      if (ctx.status !== "submitted") {
+        return reply.code(409).send({ success: false, message: "Only a submitted response can be sent back for changes." });
+      }
+      if (!isExerciseOpenForSubmission(ctx.exerciseStatus, ctx.exerciseEndDate)) {
+        return reply.code(409).send({
+          success: false,
+          message: "The exercise isn't accepting responses. Reopen it and extend the deadline first, so the participant can revise.",
+        });
+      }
+      const note = request.body?.note?.trim();
+      if (!note) return reply.code(400).send({ success: false, message: "A note explaining what to change is required." });
+      if (note.length > 2000) return reply.code(400).send({ success: false, message: "The note must be 2000 characters or fewer." });
+
+      await lockResponse(request.tenantDb, responseId);
+      const [otherDraft] = await request.tenantDb
+        .select({ id: tnaResponses.id })
+        .from(tnaResponses)
+        .where(and(eq(tnaResponses.tnaAssignmentId, ctx.assignmentId), eq(tnaResponses.status, "draft"), ne(tnaResponses.id, responseId)));
+      if (otherDraft) {
+        return reply.code(409).send({ success: false, message: "The participant has another response open. Ask them to submit or discard it first." });
+      }
+
+      await request.tenantDb
+        .update(tnaResponses)
+        .set({
+          status: "draft",
+          submittedAt: null,
+          approvalStatus: "pending",
+          revisionRequestedAt: new Date(),
+          revisionRequestedByUserId: request.user!.id,
+          revisionNote: note,
+          updatedAt: new Date(),
+        })
+        .where(eq(tnaResponses.id, responseId));
+      await request.tenantDb.update(tnaResponseApprovers).set({ approvedAt: null }).where(eq(tnaResponseApprovers.responseId, responseId));
+      await request.tenantDb.insert(tnaResponseComments).values({
+        tenantId: request.user!.tenantId,
+        responseId,
+        authorUserId: request.user!.id,
+        parentCommentId: null,
+        body: `Revision requested: ${note}`,
+      });
+      await recordTnaAudit(request.tenantDb, {
+        tenantId: request.user!.tenantId,
+        exerciseId: ctx.exerciseId,
+        assignmentId: ctx.assignmentId,
+        responseId,
+        actorUserId: request.user!.id,
+        action: "revision_requested",
+        details: { note: note.slice(0, 200) },
+      });
+
+      // Retire the participant's old no-login link and mint a fresh one for the revision email.
+      const token = generateSessionToken();
+      await request.tenantDb.update(tnaAssignments).set({ magicLinkTokenHash: hashSessionToken(token) }).where(eq(tnaAssignments.id, ctx.assignmentId));
+      const emails = await prepareTnaAssignmentEmails(request.tenantDb, request.user!.tenantId, [{ id: ctx.assignmentId, userId: ctx.assignmentUserId, token }]);
+      dispatchTnaAssignmentEmails(emails, ctx.exerciseTitle, ctx.exerciseEndDate, { type: "revision", note });
+
+      await runInSavepoint(request.tenantDb, "Failed to create TNA revision-requested notification", () =>
+        createNotification(request.tenantDb, {
+          tenantId: request.user!.tenantId,
+          recipientId: ctx.assignmentUserId,
+          type: "tna_revision_requested",
+          title: "Changes requested on your Training Needs Analysis response",
+          message: truncateForNotification(note, 120),
+          metadata: { entityType: "tna_response", entityId: responseId },
+          actionUrl: `/strategy/training-needs-analysis/my/${ctx.assignmentId}`,
+        }),
+      );
+
+      return { success: true, data: { status: "draft", approvalStatus: "pending" } };
     },
   );
 
@@ -334,6 +502,8 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 
+      if (ctx.exerciseStatus === "committed") return reply.code(409).send({ success: false, message: COMMITTED_MESSAGE });
+
       const body = request.body?.body?.trim();
       if (!body) return reply.code(400).send({ success: false, message: "body is required" });
 
@@ -360,8 +530,8 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
       recipientIds.delete(request.user!.id);
 
       if (recipientIds.size > 0) {
-        try {
-          await createNotifications(request.tenantDb, {
+        await runInSavepoint(request.tenantDb, "Failed to create TNA response comment notifications", () =>
+          createNotifications(request.tenantDb, {
             tenantId: request.user!.tenantId,
             recipientIds: Array.from(recipientIds),
             type: "tna_response_commented",
@@ -369,10 +539,8 @@ const tenantTnaApprovalRoutes: FastifyPluginAsync = async (fastify) => {
             message: `${truncateForNotification(body, 120)}`,
             metadata: { entityType: "tna_response", entityId: responseId },
             actionUrl: responseActionUrl(ctx),
-          });
-        } catch (err) {
-          console.error("Failed to create TNA response comment notifications:", err);
-        }
+          }),
+        );
       }
 
       return reply.code(201).send({

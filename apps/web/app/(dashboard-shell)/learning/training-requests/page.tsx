@@ -23,6 +23,7 @@ export default async function TrainingNeedsPage() {
       canViewAll={canViewAll}
       canManageAll={permissions.includes("training_request.manage.all")}
       canManageDepartment={permissions.includes("training_request.manage.department")}
+      canCreateCourse={permissions.includes("course.manage")}
     />
   );
 }

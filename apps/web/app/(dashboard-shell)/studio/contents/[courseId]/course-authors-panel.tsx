@@ -65,7 +65,8 @@ export default function CourseAuthorsPanel({ courseId, readOnly }: { courseId: s
       ) : authors.length === 0 ? (
         <p className="text-sm text-muted">No authors added yet.</p>
       ) : (
-        <table className="w-full table-fixed divide-y divide-border text-sm">
+        <div className="table-scroll">
+        <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
           <colgroup>
             <col className="w-[44%]" />
             <col className="w-[18%]" />
@@ -114,6 +115,7 @@ export default function CourseAuthorsPanel({ courseId, readOnly }: { courseId: s
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       <AddAuthorDrawer courseId={courseId} open={drawerOpen} onClose={() => setDrawerOpen(false)} />

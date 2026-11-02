@@ -105,6 +105,11 @@ export interface CourseEditorApi {
    * `create-course-menu.tsx`, so this adapter's own quiz-editing methods (`createContentItem`/
    * `updateContentItem`) never need to exist just because this flag is `true` elsewhere. */
   supportsStandaloneAssessment: boolean;
+  /** Standalone Assessments — whether the Assessment Builder's Details tab offers a cover-image
+   * uploader (`uploadContentItemImage` below). Tenant-only, and only for a courseless assessment: a
+   * course-nested quiz has no image field of its own (never asked for), and platform course-marketplace
+   * quizzes always belong to a platform course. */
+  supportsContentItemImage: boolean;
 
   /** Creates a minimal draft (title + placeholder metadata), the "Create a course" popover's
    * "Create manually"/SCORM-quick-create flows — the rest of the course is filled in on the editor
@@ -125,6 +130,14 @@ export interface CourseEditorApi {
   updateObjectives(courseId: string, body: { learningObjectives: string[]; requirements: string[] }): Promise<Course>;
   /** Only called when `supportsCourseImage` is true. */
   uploadCourseImage?(courseId: string, file: File): Promise<void>;
+  /** Only called when `supportsContentItemImage` is true. Same "delete prior, upload new" single-
+   * current-image behavior as `uploadCourseImage`, scoped to a courseless assessment's own content
+   * item instead of a course. */
+  uploadContentItemImage?(contentItemId: string, file: File): Promise<void>;
+  /** Only called when `supportsContentItemImage` is true — Assessment Builder's own "choose from
+   * existing files" picker (`fetchTenantFiles` below supplies the gallery). Same "delete prior, use
+   * this one" behavior as `reuseCourseImage`. */
+  reuseContentItemImage?(contentItemId: string, sourceAttachmentId: string): Promise<void>;
   /** Only called when `supportsMarketplaceUpdate` is true. */
   applyMarketplaceUpdate?(courseId: string): Promise<Course>;
   /** Only called when `supportsMarketplaceUpdate` is true. */
@@ -221,6 +234,7 @@ export function tenantCourseEditorApi(subdomain: string): CourseEditorApi {
     supportsAiGeneration: true,
     supportsBusinessObjective: true,
     supportsStandaloneAssessment: true,
+    supportsContentItemImage: false,
 
     async createDraftCourse(input) {
       const { data } = await tenantFetch<{ data: { id: string } }>("/courses", {
@@ -514,6 +528,7 @@ export function platformCourseEditorApi(): CourseEditorApi {
     supportsAiGeneration: false,
     supportsBusinessObjective: false,
     supportsStandaloneAssessment: false,
+    supportsContentItemImage: false,
 
     async createDraftCourse(input) {
       const { data } = await platformFetch<{ data: { id: string } }>("/admin/platform-courses", {
@@ -662,10 +677,14 @@ export function standaloneAssessmentEditorApi(subdomain: string): CourseEditorAp
     supportsScenarioAuthoring: false,
     supportsVideoUpload: false,
     supportsMarketplaceUpdate: false,
-    supportsFileManager: false,
+    // Only ever consumed here for the Assessment Builder's own cover-image "choose from existing
+    // files" picker (`ExistingFilePicker` + `fetchTenantFiles` below) — this editor has no OTHER
+    // file-manager surface (no lesson resources, no Course Creation File Manager UI of its own).
+    supportsFileManager: true,
     supportsAiGeneration: false,
     supportsBusinessObjective: true,
     supportsStandaloneAssessment: false,
+    supportsContentItemImage: true,
 
     createDraftCourse: () => unsupported("createDraftCourse"),
     fetchCourse: () => unsupported("fetchCourse"),
@@ -709,6 +728,30 @@ export function standaloneAssessmentEditorApi(subdomain: string): CourseEditorAp
     },
     async deleteAttachment(_contentItemId, attachmentId) {
       await tenantFetch(`/attachments/${attachmentId}`, { method: "DELETE", subdomain });
+    },
+
+    // Assessment Builder Details tab's own cover-image uploader — same two-step presigned-upload +
+    // confirm dance as `tenantCourseEditorApi.uploadCourseImage`, just scoped to this content item's
+    // own dedicated `content_item_image` route instead of a course.
+    async uploadContentItemImage(contentItemId, file) {
+      const { data: attachment } = await tenantFetch<{ data: { id: string; uploadUrl: string } }>(`/content-items/${contentItemId}/image`, {
+        method: "POST",
+        subdomain,
+        body: { fileName: file.name, contentType: file.type, sizeBytes: file.size },
+      });
+      await uploadFileToPresignedUrl(attachment.uploadUrl, file, file.type);
+      await tenantFetch(`/attachments/${attachment.id}/confirm`, { method: "POST", subdomain });
+    },
+    async reuseContentItemImage(contentItemId, sourceAttachmentId) {
+      await tenantFetch(`/content-items/${contentItemId}/image/reuse`, { method: "POST", subdomain, body: { sourceAttachmentId } });
+    },
+    // Same tenant-wide file listing `tenantCourseEditorApi.fetchTenantFiles` uses for the course-image
+    // picker's gallery — not gated behind `supportsFileManager` (that flag is about the broader Course
+    // Creation File Manager feature, which this editor doesn't have); `AssessmentImagePanel` checks for
+    // this method's own presence instead.
+    async fetchTenantFiles() {
+      const { data } = await tenantFetch<{ data: TenantFile[] }>("/files", { subdomain });
+      return data;
     },
   };
 }

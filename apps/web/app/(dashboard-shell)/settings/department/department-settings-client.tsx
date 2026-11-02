@@ -393,7 +393,7 @@ export default function DepartmentSettingsClient({
   const topLevelCount = (childrenByParent.get(null) ?? []).length;
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader
           title="Departments"
@@ -430,6 +430,7 @@ export default function DepartmentSettingsClient({
         ) : topLevelCount === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">No departments match your search.</div>
         ) : (
+          <div className="table-scroll">
           <table className="min-w-full divide-y divide-border text-sm">
             <thead className="bg-slate-50">
               <tr>
@@ -443,6 +444,7 @@ export default function DepartmentSettingsClient({
             </thead>
             <tbody>{renderRows(null, 0)}</tbody>
           </table>
+          </div>
         )}
       </Card>
 

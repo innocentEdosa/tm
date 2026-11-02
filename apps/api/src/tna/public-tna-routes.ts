@@ -1,11 +1,11 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, ilike, isNull } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { resolveTenantBySubdomain } from "../tenant-routing/resolve-tenant";
 import { hashSessionToken } from "../platform-auth/session";
 import { tnaAssignments } from "../db/schema/tna-assignments";
 import { tnaExercises } from "../db/schema/tna-exercises";
-import { tnaResponses } from "../db/schema/tna-responses";
 import { departments } from "../db/schema/departments";
 import { businessObjectives } from "../db/schema/business-objectives";
 import { getFormFields } from "../custom-fields/field-key-uniqueness";
@@ -15,10 +15,11 @@ import { searchPeopleAndRoles } from "../form-builder/people-search";
 import {
   TNA_RESPONSE_FORM_KEY,
   isExerciseOpenForSubmission,
+  validateDraftValues,
+  finalizeSubmittedResponse,
   listTnaResponses,
   getOrCreateDraftResponse,
   getWritableResponse,
-  markAssignmentRespondedIfFirst,
 } from "./tna-shared";
 import type { Db } from "../db/client";
 
@@ -33,7 +34,28 @@ interface ResolvedAssignment {
   exerciseDescription: string | null;
   exerciseStatus: string;
   endDate: string;
+  exerciseCreatedByUserId: string | null;
 }
+
+/** How long after the deadline a magic link keeps working (to read what was submitted). A link also
+ * stops working once the exercise is committed — the finalized record, nothing left to act on. */
+const MAGIC_LINK_GRACE_DAYS = 30;
+
+function isLinkExpired(exerciseStatus: string, endDate: string): boolean {
+  if (exerciseStatus === "committed") return true;
+  const expiresAt = new Date(`${endDate}T00:00:00Z`).getTime() + (MAGIC_LINK_GRACE_DAYS + 1) * 86_400_000;
+  return Date.now() > expiresAt;
+}
+
+/** Rate-limit buckets are keyed by the link's own token (falling back to the client IP): the threat is
+ * a leaked link being used to hammer these endpoints, and behind a proxy the IP alone would put every
+ * participant in one shared bucket. */
+function rateLimitKey(request: FastifyRequest): string {
+  const token = (request.query as { token?: string } | undefined)?.token;
+  return token ? `tna:${token}` : `ip:${request.ip}`;
+}
+const GENERAL_LIMIT = { max: 120, timeWindow: "1 minute", keyGenerator: rateLimitKey };
+const SEARCH_LIMIT = { max: 30, timeWindow: "1 minute", keyGenerator: rateLimitKey };
 
 type Outcome<T> = { ok: true; result: T } | { ok: false; code: number; message: string };
 
@@ -82,12 +104,13 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
           exerciseDescription: tnaExercises.description,
           exerciseStatus: tnaExercises.status,
           endDate: tnaExercises.endDate,
+          exerciseCreatedByUserId: tnaExercises.createdByUserId,
         })
         .from(tnaAssignments)
         .innerJoin(tnaExercises, eq(tnaExercises.id, tnaAssignments.tnaExerciseId))
         .where(eq(tnaAssignments.magicLinkTokenHash, hashSessionToken(token)));
 
-      if (!row) {
+      if (!row || isLinkExpired(row.exerciseStatus, row.endDate)) {
         await client.query("COMMIT");
         return { ok: false, code: 404, message: "This link is invalid or has expired." };
       }
@@ -110,7 +133,7 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // *separate*, session-gated `GET /tenant/forms/:formKey/effective` call via `useEffectiveForm` —
   // not reachable here with no session, so it's bundled into this response instead rather than
   // standing up a second public form-definition endpoint).
-  fastify.get<{ Querystring: { token?: string; subdomain?: string } }>("/public/tna-assignments", async (request, reply) => {
+  fastify.get<{ Querystring: { token?: string; subdomain?: string } }>("/public/tna-assignments", { config: { rateLimit: GENERAL_LIMIT } }, async (request, reply) => {
     const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db, tenantId, assignment) => {
       const [department] = assignment.departmentId
         ? await db.select({ name: departments.name }).from(departments).where(eq(departments.id, assignment.departmentId))
@@ -138,6 +161,7 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // required. Idempotent — if one is already open (`draft`), that same one is returned.
   fastify.post<{ Querystring: { token?: string; subdomain?: string } }>(
     "/public/tna-assignments/responses",
+    { config: { rateLimit: GENERAL_LIMIT } },
     async (request, reply) => {
       const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db, tenantId, assignment) => {
         if (!isExerciseOpenForSubmission(assignment.exerciseStatus, assignment.endDate)) {
@@ -157,22 +181,26 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // session-authenticated PATCH.
   fastify.patch<{ Params: { responseId: string }; Querystring: { token?: string; subdomain?: string }; Body: { values?: Record<string, unknown> } }>(
     "/public/tna-assignments/responses/:responseId",
+    { config: { rateLimit: GENERAL_LIMIT } },
     async (request, reply) => {
       const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db, tenantId, assignment) => {
         if (!isExerciseOpenForSubmission(assignment.exerciseStatus, assignment.endDate)) {
-          return { blocked: "This Training Needs Analysis is not currently accepting responses." };
+          return { blocked: "This Training Needs Analysis is not currently accepting responses.", errors: null as { fieldKey: string; message: string }[] | null };
         }
         const response = await getWritableResponse(db, assignment.id, request.params.responseId);
         if (!response) {
-          return { blocked: "This response has already been submitted." };
+          return { blocked: "This response has already been submitted.", errors: null };
         }
         const values = request.body?.values ?? {};
         const fields = await getFormFields(db, TNA_RESPONSE_FORM_KEY);
+        const draftErrors = validateDraftValues(values, fields);
+        if (draftErrors.length > 0) return { blocked: null, errors: draftErrors };
         await writeCustomFieldValues(db, tenantId, TNA_RESPONSE_FORM_KEY, response.id, values, fields);
-        return { blocked: null };
+        return { blocked: null, errors: null };
       });
       if (!outcome.ok) return reply.code(outcome.code).send({ success: false, message: outcome.message });
       if (outcome.result.blocked) return reply.code(409).send({ success: false, message: outcome.result.blocked });
+      if (outcome.result.errors) return reply.code(422).send({ success: false, errors: outcome.result.errors });
       return { success: true, data: { id: request.params.responseId } };
     },
   );
@@ -182,6 +210,7 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // the session-authenticated submit; more responses can still be started afterward.
   fastify.post<{ Params: { responseId: string }; Querystring: { token?: string; subdomain?: string }; Body: { values?: Record<string, unknown> } }>(
     "/public/tna-assignments/responses/:responseId/submit",
+    { config: { rateLimit: GENERAL_LIMIT } },
     async (request, reply) => {
       const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db, tenantId, assignment) => {
         if (!isExerciseOpenForSubmission(assignment.exerciseStatus, assignment.endDate)) {
@@ -198,11 +227,15 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
           return { blocked: null, errors };
         }
         await writeCustomFieldValues(db, tenantId, TNA_RESPONSE_FORM_KEY, response.id, values, fields);
-        await db
-          .update(tnaResponses)
-          .set({ status: "submitted", submittedAt: new Date(), updatedAt: new Date() })
-          .where(eq(tnaResponses.id, response.id));
-        await markAssignmentRespondedIfFirst(db, assignment.id);
+        await finalizeSubmittedResponse(db, {
+          tenantId,
+          exerciseId: assignment.exerciseId,
+          exerciseTitle: assignment.exerciseTitle,
+          assignmentId: assignment.id,
+          responseId: response.id,
+          participantUserId: assignment.userId,
+          exerciseCreatedByUserId: assignment.exerciseCreatedByUserId,
+        });
         return { blocked: null, errors: null };
       });
       if (!outcome.ok) return reply.code(outcome.code).send({ success: false, message: outcome.message });
@@ -221,12 +254,18 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // token against.
   fastify.get<{ Querystring: { token?: string; subdomain?: string; search?: string } }>(
     "/public/tna-assignments/people-search",
+    { config: { rateLimit: SEARCH_LIMIT } },
     async (request, reply) => {
       const trimmed = request.query.search?.trim();
       if (!trimmed) {
         return reply.code(400).send({ success: false, message: "search is required" });
       }
-      const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db) => searchPeopleAndRoles(db, trimmed));
+      const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db) => {
+        // A magic link is not a login: never reveal people's email addresses through it — names
+        // and roles are enough to pick who a response is about.
+        const results = await searchPeopleAndRoles(db, trimmed);
+        return results.map(({ sublabel: _sublabel, ...rest }) => rest);
+      });
       if (!outcome.ok) return reply.code(outcome.code).send({ success: false, message: outcome.message });
       return { success: true, data: outcome.result };
     },
@@ -239,6 +278,7 @@ const publicTnaRoutes: FastifyPluginAsync = async (fastify) => {
   // `archivedAt IS NULL` filter.
   fastify.get<{ Querystring: { token?: string; subdomain?: string; search?: string } }>(
     "/public/tna-assignments/business-objectives",
+    { config: { rateLimit: SEARCH_LIMIT } },
     async (request, reply) => {
       const trimmed = request.query.search?.trim();
       const outcome = await withAssignment(request.query.subdomain, request.query.token, async (db) => {

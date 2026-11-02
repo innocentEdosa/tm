@@ -31,6 +31,7 @@ interface ExerciseDetail {
   description: string | null;
   endDate: string;
   targetsAllDepartments: boolean;
+  includeSubdepartments: boolean;
   targets: ExerciseTargetRow[];
   status: "draft" | "active" | "closed" | "under_review" | "committed";
 }
@@ -40,6 +41,7 @@ interface FormState {
   description: string;
   endDate: string;
   targetsAllDepartments: boolean;
+  includeSubdepartments: boolean;
   departments: TargetRef[];
   roles: TargetRef[];
   users: TargetRef[];
@@ -50,6 +52,7 @@ const EMPTY_FORM: FormState = {
   description: "",
   endDate: "",
   targetsAllDepartments: false,
+  includeSubdepartments: false,
   departments: [],
   roles: [],
   users: [],
@@ -90,6 +93,7 @@ export default function TnaExerciseForm({ subdomain, exerciseId }: { subdomain: 
         description: row.description ?? "",
         endDate: row.endDate,
         targetsAllDepartments: row.targetsAllDepartments,
+        includeSubdepartments: row.includeSubdepartments,
         departments: row.targets.filter((t) => t.targetType === "department").map((t) => ({ id: t.departmentId!, name: t.departmentName! })),
         roles: row.targets.filter((t) => t.targetType === "role").map((t) => ({ id: t.roleId!, name: t.roleName! })),
         users: row.targets.filter((t) => t.targetType === "user").map((t) => ({ id: t.userId!, name: t.userName! })),
@@ -120,6 +124,7 @@ export default function TnaExerciseForm({ subdomain, exerciseId }: { subdomain: 
       };
       if (!targetsLocked) {
         body.targetsAllDepartments = form.targetsAllDepartments;
+        body.includeSubdepartments = form.includeSubdepartments;
         body.targets = [
           ...form.departments.map((d) => ({ type: "department", departmentId: d.id })),
           ...form.roles.map((r) => ({ type: "role", roleId: r.id })),
@@ -235,16 +240,24 @@ export default function TnaExerciseForm({ subdomain, exerciseId }: { subdomain: 
               </div>
 
               {!form.targetsAllDepartments && (
-                <TargetPicker
-                  subdomain={subdomain}
-                  label="Target departments"
-                  queryKey="tna-target-departments"
-                  path="/departments"
-                  nameOf={(d) => d.name as string}
-                  selected={form.departments}
-                  onChange={(next) => setForm((f) => ({ ...f, departments: next }))}
-                  placeholder="Search departments…"
-                />
+                <>
+                  <TargetPicker
+                    subdomain={subdomain}
+                    label="Target departments"
+                    queryKey="tna-target-departments"
+                    path="/departments"
+                    nameOf={(d) => d.name as string}
+                    selected={form.departments}
+                    onChange={(next) => setForm((f) => ({ ...f, departments: next }))}
+                    placeholder="Search departments…"
+                  />
+                  <Toggle
+                    checked={form.includeSubdepartments}
+                    onChange={(checked) => setForm((f) => ({ ...f, includeSubdepartments: checked }))}
+                    label="Include sub-departments"
+                    description="Each selected department also covers the departments beneath it, so their managers are assigned too."
+                  />
+                </>
               )}
 
               <TargetPicker

@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../db/client";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
@@ -18,7 +18,9 @@ import {
 import { getFormFields } from "../custom-fields/field-key-uniqueness";
 import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fields/save-values";
 import { getAllowMultipleResponses } from "../form-builder/response-policy";
-import { listUsersWithPermission } from "../permissions/require-permission";
+import { listUsersWithPermission, userHasAnyPermission } from "../permissions/require-permission";
+import { runInSavepoint } from "../db/run-in-savepoint";
+import { trainingNeedApprovers } from "../db/schema/training-need-approvers";
 import { createNotification, createNotifications, truncateForNotification } from "../notifications/notification-service";
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -54,7 +56,7 @@ async function hasPermission(tenantDb: Db, callerUserId: string, permissionKey: 
  * — a notification failure must never fail the submit itself, so callers just `await` this and don't
  * need their own error handling. */
 async function notifyApprovers(tenantDb: Db, tenantId: string, trainingNeedId: string, title: string): Promise<void> {
-  try {
+  await runInSavepoint(tenantDb, "Failed to create training request submitted notifications", async () => {
     const approvers = await listUsersWithPermission(tenantDb, "training_request.approve");
     if (approvers.length === 0) return;
     await createNotifications(tenantDb, {
@@ -66,16 +68,13 @@ async function notifyApprovers(tenantDb: Db, tenantId: string, trainingNeedId: s
       metadata: { entityType: "training_need", entityId: trainingNeedId },
       actionUrl: `/learning/training-requests/${trainingNeedId}`,
     });
-  } catch (err) {
-    console.error("Failed to create training request submitted notifications:", err);
-  }
+  });
 }
 
-/** Notifies the request's own creator once it's approved — same self-contained try/catch reasoning
- * as `notifyApprovers` above. */
+/** Notifies the request's own creator once it's approved — same savepoint reasoning as `notifyApprovers`. */
 async function notifyCreatorOfApproval(tenantDb: Db, tenantId: string, trainingNeedId: string, title: string, creatorUserId: string): Promise<void> {
-  try {
-    await createNotification(tenantDb, {
+  await runInSavepoint(tenantDb, "Failed to create training request approved notification", () =>
+    createNotification(tenantDb, {
       tenantId,
       recipientId: creatorUserId,
       type: "training_request_approved",
@@ -83,10 +82,8 @@ async function notifyCreatorOfApproval(tenantDb: Db, tenantId: string, trainingN
       message: `Your training request "${truncateForNotification(title)}" has been approved.`,
       metadata: { entityType: "training_need", entityId: trainingNeedId },
       actionUrl: `/learning/training-requests/${trainingNeedId}`,
-    });
-  } catch (err) {
-    console.error("Failed to create training request approved notification:", err);
-  }
+    }),
+  );
 }
 
 /** research.md §9 — a row is only ever within scope (visible or manageable) at all if it's within
@@ -233,20 +230,29 @@ const tenantTrainingNeedsRoutes: FastifyPluginAsync = async (fastify) => {
   // creating a Draft on another department's behalf).
   fastify.get<{ Params: { trainingNeedId: string } }>(
     "/tenant/training-needs/:trainingNeedId",
-    {
-      preHandler: [
-        requireTenantUserSession(),
-        requireAnyPermission(
-          "training_request.view.all",
-          "training_request.view.department",
-          "training_request.manage.all",
-          "training_request.manage.department",
-          "training_request.approve",
-        ),
-      ],
-    },
+    { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { trainingNeedId } = request.params;
+
+      // Same permission gate as before, with one addition: someone with none of these permissions
+      // who is an assigned approver on THIS request (e.g. reaching it from a notification link) may
+      // also open it.
+      const hasViewPermission = await userHasAnyPermission(request.tenantDb, request.user!.id, [
+        "training_request.view.all",
+        "training_request.view.department",
+        "training_request.manage.all",
+        "training_request.manage.department",
+        "training_request.approve",
+      ]);
+      const [assignedApprover] = hasViewPermission
+        ? []
+        : await request.tenantDb
+            .select({ id: trainingNeedApprovers.id })
+            .from(trainingNeedApprovers)
+            .where(and(eq(trainingNeedApprovers.trainingNeedId, trainingNeedId), eq(trainingNeedApprovers.userId, request.user!.id)));
+      if (!hasViewPermission && !assignedApprover) {
+        return reply.code(403).send({ success: false, message: "Forbidden" });
+      }
 
       const [row] = await request.tenantDb
         .select(selectRow())
@@ -264,7 +270,7 @@ const tenantTrainingNeedsRoutes: FastifyPluginAsync = async (fastify) => {
       // department's, and not filtered by status the way training_request.view.all's own scope is.
       const manageAll = await hasPermission(request.tenantDb, request.user!.id, "training_request.manage.all");
       const canApprove = await hasPermission(request.tenantDb, request.user!.id, "training_request.approve");
-      if (manageAll || canApprove) {
+      if (manageAll || canApprove || assignedApprover) {
         return { success: true, data: row };
       }
 
@@ -513,6 +519,11 @@ const tenantTrainingNeedsRoutes: FastifyPluginAsync = async (fastify) => {
             updatedAt: new Date(),
           })
           .where(eq(trainingNeeds.id, trainingNeedId));
+        // Keep the multi-approver rows consistent with the override: nobody is left "waiting".
+        await request.tenantDb
+          .update(trainingNeedApprovers)
+          .set({ approvedAt: new Date() })
+          .where(and(eq(trainingNeedApprovers.trainingNeedId, trainingNeedId), isNull(trainingNeedApprovers.approvedAt)));
 
         // createdByUserId can be null (creator's account was later deleted) — nothing to notify.
         if (existing.createdByUserId) {

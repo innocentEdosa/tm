@@ -120,7 +120,7 @@ export default function PlatformFormsListPage() {
   });
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader title="Platform Forms" subtitle="Build and publish forms every tenant can extend." />
         <Popover trigger={<Button>Create form</Button>} width={300} align="end">
@@ -171,6 +171,7 @@ export default function PlatformFormsListPage() {
             {search ? "No forms match your search." : "No forms yet — create the first one to get started."}
           </div>
         ) : (
+          <div className="table-scroll">
           <table className="min-w-full divide-y divide-border text-sm">
             <thead className="bg-slate-50">
               <tr>
@@ -197,6 +198,7 @@ export default function PlatformFormsListPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 

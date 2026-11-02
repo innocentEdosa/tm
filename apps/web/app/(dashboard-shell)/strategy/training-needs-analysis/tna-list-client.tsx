@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, ClipboardList, Calendar, Users, Search, ArrowRight, MoreHorizontal, CheckCircle2 } from "lucide-react";
+import { Plus, ClipboardList, Calendar, Users, Search, ArrowRight, CheckCircle2 } from "lucide-react";
 import { PageHeader, Card, Badge, Button, Modal, Pagination, Toast, type ToastVariant } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
+import { capitalizeFirst } from "@/lib/capitalize-first";
+import RowActionsMenu, { type RowAction } from "@/app/_shared/row-actions-menu";
 
 const DISPLAY_PAGE_SIZE = 10;
 
@@ -133,98 +134,6 @@ function CircularProgress({
         />
       </svg>
       {children && <div className="absolute inset-0 flex items-center justify-center">{children}</div>}
-    </div>
-  );
-}
-
-interface RowAction {
-  label: string;
-  onClick: () => void;
-  danger?: boolean;
-}
-
-const ROW_ACTIONS_MENU_WIDTH = 170;
-
-/** Contextual row menu for one TNA exercise, mirroring the portal-based, click-outside-to-close
- * pattern already established for Department/Business Objective row menus — just parameterized by
- * a plain action list instead of fixed Edit/Archive/Delete slots, since which actions are valid
- * depends on the exercise's own 5-state lifecycle (draft/active/closed/under_review have entirely
- * different legal next actions; committed has none). */
-function RowActionsMenu({ actions }: { actions: RowAction[] }) {
-  const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const menuHeight = actions.length * 36 + 8;
-
-  useEffect(() => {
-    if (!open) return;
-    function handleClickOutside(event: MouseEvent) {
-      const target = event.target as Node;
-      if (
-        buttonRef.current &&
-        !buttonRef.current.contains(target) &&
-        menuRef.current &&
-        !menuRef.current.contains(target)
-      ) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [open]);
-
-  function toggleOpen() {
-    if (!open && buttonRef.current) {
-      const rect = buttonRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const top = spaceBelow < menuHeight ? rect.top - menuHeight : rect.bottom + 4;
-      const left = rect.right - ROW_ACTIONS_MENU_WIDTH;
-      setPosition({ top, left });
-    }
-    setOpen((prev) => !prev);
-  }
-
-  if (actions.length === 0) return null;
-
-  return (
-    <div data-row-actions>
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-label="Row actions"
-        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-100 hover:text-primary"
-        onClick={toggleOpen}
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-      {open &&
-        position &&
-        createPortal(
-          <div
-            ref={menuRef}
-            data-row-actions
-            style={{ top: position.top, left: position.left, width: ROW_ACTIONS_MENU_WIDTH }}
-            className="fixed z-50 rounded-lg border border-border bg-white py-1 shadow-card-md"
-          >
-            {actions.map((action) => (
-              <button
-                key={action.label}
-                type="button"
-                className={`block w-full cursor-pointer px-3 py-2 text-left text-sm ${
-                  action.danger ? "text-red-600 hover:bg-red-50" : "text-secondary hover:bg-slate-50 hover:text-primary"
-                }`}
-                onClick={() => {
-                  setOpen(false);
-                  action.onClick();
-                }}
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
     </div>
   );
 }
@@ -369,7 +278,21 @@ export default function TnaListClient({ subdomain, canManage, canView }: { subdo
    * terminal (no actions at all); every other state has a different, non-overlapping set. Commit
    * checks the row's own already-fetched `progress.pending` before deciding whether to go straight
    * through or ask for confirmation first, mirroring the detail page's own `handleCommitClick`. */
+  // Copies the exercise into a new draft (same targeting, fresh deadline) and opens it in the editor.
+  const duplicateMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const { data } = await tenantFetch<{ data: { id: string } }>(`/tna-exercises/${id}/duplicate`, { method: "POST", subdomain });
+      return data.id;
+    },
+    onSuccess: (newId) => router.push(`/strategy/training-needs-analysis/${newId}/edit`),
+    onError: (err: Error) => setToast({ message: err.message, variant: "error" }),
+  });
+
   function actionsForRow(row: ExerciseRow): RowAction[] {
+    return [...baseActionsForRow(row), { label: "Duplicate", onClick: () => duplicateMutation.mutate(row.id) }];
+  }
+
+  function baseActionsForRow(row: ExerciseRow): RowAction[] {
     const goEdit = () => router.push(`/strategy/training-needs-analysis/${row.id}/edit`);
     if (row.status === "draft") {
       return [
@@ -453,7 +376,7 @@ export default function TnaListClient({ subdomain, canManage, canView }: { subdo
   const paged = filtered.slice((page - 1) * DISPLAY_PAGE_SIZE, page * DISPLAY_PAGE_SIZE);
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader title="Training Needs Analysis" subtitle="HR-initiated exercises to identify department training needs." />
         {canManage && (
@@ -550,7 +473,8 @@ export default function TnaListClient({ subdomain, canManage, canView }: { subdo
             ) : filtered.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">No TNA exercises match your filters.</div>
             ) : (
-              <table className="w-full table-fixed divide-y divide-border text-sm">
+              <div className="table-scroll">
+              <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
                 <colgroup>
                   <col className="w-[34%]" />
                   <col className="w-[16%]" />
@@ -615,6 +539,7 @@ export default function TnaListClient({ subdomain, canManage, canView }: { subdo
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </Card>
 
@@ -630,7 +555,7 @@ export default function TnaListClient({ subdomain, canManage, canView }: { subdo
         </div>
       )}
 
-      <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={`Delete "${deleteTarget?.title ?? ""}"?`}>
+      <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={`Delete "${capitalizeFirst(deleteTarget?.title ?? "")}"?`}>
         <div className="space-y-4">
           <p className="text-sm text-secondary">This can&apos;t be undone. Are you sure you want to delete this draft TNA exercise?</p>
           <div className="flex gap-2">
@@ -669,7 +594,7 @@ export default function TnaListClient({ subdomain, canManage, canView }: { subdo
         </div>
       </Modal>
 
-      <Modal open={!!archiveTarget} onClose={() => setArchiveTarget(null)} title={`Archive "${archiveTarget?.title ?? ""}"?`}>
+      <Modal open={!!archiveTarget} onClose={() => setArchiveTarget(null)} title={`Archive "${capitalizeFirst(archiveTarget?.title ?? "")}"?`}>
         <div className="space-y-4">
           <p className="text-sm text-secondary">
             It will be hidden from this list. Its responses and data aren&apos;t deleted, but there&apos;s no way to unarchive it

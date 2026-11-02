@@ -1,0 +1,2 @@
+ALTER TABLE "file_attachments" DROP CONSTRAINT "file_attachments_entity_type_check";--> statement-breakpoint
+ALTER TABLE "file_attachments" ADD CONSTRAINT "file_attachments_entity_type_check" CHECK ("file_attachments"."entity_type" in ('content_item', 'course', 'course_author', 'user_avatar', 'content_item_image'));

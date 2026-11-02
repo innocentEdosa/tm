@@ -345,6 +345,19 @@ const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
       }
       let updated = updateResult.data;
 
+      // Standalone Assessments — editing a published assessment's own content (title/description/
+      // questions) un-publishes it, mirroring `revertToDraftIfPublished`'s course-level rule but
+      // applied to the item's own `status` since a courseless item has no parent course to revert
+      // instead. Only when this request is a genuine content edit, not an explicit status change
+      // (`body.status !== undefined` is the Assessment Builder's own Publish action, or an equally
+      // deliberate API call — never silently overridden here). Scoped to `type: "test"` + courseless
+      // (a real standalone assessment) — a course-nested item's own status is untouched by this;
+      // only its parent course's status reverts, unchanged from before.
+      if (!existing.courseId && existing.type === "test" && body.status === undefined && updated.status === "published") {
+        const [reverted] = await request.tenantDb.update(contentItems).set({ status: "draft" }).where(eq(contentItems.id, contentItemId)).returning();
+        updated = reverted;
+      }
+
       // `moduleId` can move a content item between modules (existing behavior) or, since a content
       // item can now be standalone, into/out of the course's top-level outline: `null` moves it to
       // standalone (appending to `courses.outlineOrder`); moving out of standalone into a real module

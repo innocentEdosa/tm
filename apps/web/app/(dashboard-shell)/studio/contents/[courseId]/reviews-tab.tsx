@@ -120,7 +120,7 @@ export default function ReviewsTab({ courseId, readOnly, currentUserEmail }: { c
         </div>
       </div>
 
-      <div className="mb-6 grid grid-cols-3 gap-4">
+      <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <p className="text-sm text-muted">Course Rating</p>
           <div className="mt-1 flex items-center gap-2">
@@ -214,7 +214,8 @@ export default function ReviewsTab({ courseId, readOnly, currentUserEmail }: { c
             </div>
           ) : (
             <>
-              <table className="w-full table-fixed divide-y divide-border text-sm">
+              <div className="table-scroll">
+              <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
                 <colgroup>
                   <col className="w-[34%]" />
                   <col className="w-[16%]" />
@@ -280,6 +281,7 @@ export default function ReviewsTab({ courseId, readOnly, currentUserEmail }: { c
                   ))}
                 </tbody>
               </table>
+              </div>
 
               {totalPages > 1 && (
                 <div className="mt-4 flex items-center justify-between">

@@ -29,11 +29,11 @@ const STATUS_BADGE_VARIANT: Record<StandaloneAssessmentRow["status"], "success" 
 };
 
 const ROW_ACTIONS_MENU_WIDTH = 140;
-const ROW_ACTIONS_MENU_HEIGHT = 84;
+const ROW_ACTIONS_MENU_HEIGHT = 120;
 
 // Mirrors `courses-list-client.tsx`'s own RowActionsMenu exactly (portal-based, click-outside-to-
 // close) — no shared component exists yet for this pattern in this codebase.
-function RowActionsMenu({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) {
+function RowActionsMenu({ onEdit, onResults, onDelete }: { onEdit: () => void; onResults: () => void; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -94,6 +94,16 @@ function RowActionsMenu({ onEdit, onDelete }: { onEdit: () => void; onDelete: ()
             </button>
             <button
               type="button"
+              className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-secondary hover:bg-slate-50 hover:text-primary"
+              onClick={() => {
+                setOpen(false);
+                onResults();
+              }}
+            >
+              Results
+            </button>
+            <button
+              type="button"
               className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"
               onClick={() => {
                 setOpen(false);
@@ -124,6 +134,8 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
   const [page, setPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<StandaloneAssessmentRow | null>(null);
   const [generationBanner, setGenerationBanner] = useState<GenerationBannerState | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   const assessmentsQuery = useQuery({
     queryKey: ["standalone-assessments", subdomain],
@@ -171,6 +183,46 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["standalone-assessments", subdomain] }),
   });
 
+  // Bulk actions — no batch endpoint exists for either operation, so each selected assessment gets
+  // its own request in parallel; archiving reuses the same generic status PATCH the editor's own
+  // Publish/Unpublish already calls.
+  const bulkDeleteMutation = useMutation({
+    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => tenantFetch(`/content-items/${id}`, { method: "DELETE", subdomain }))),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["standalone-assessments", subdomain] });
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+    },
+  });
+  const bulkArchiveMutation = useMutation({
+    mutationFn: (ids: string[]) =>
+      Promise.all(ids.map((id) => tenantFetch(`/content-items/${id}`, { method: "PATCH", subdomain, body: { status: "archived" } }))),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["standalone-assessments", subdomain] });
+      setSelectedIds(new Set());
+    },
+  });
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  function toggleSelectAllOnPage() {
+    setSelectedIds((prev) => {
+      const allSelected = paged.length > 0 && paged.every((a) => prev.has(a.id));
+      const next = new Set(prev);
+      for (const a of paged) {
+        if (allSelected) next.delete(a.id);
+        else next.add(a.id);
+      }
+      return next;
+    });
+  }
+
   const assessments = assessmentsQuery.data ?? null;
   const trimmedSearch = searchQuery.trim().toLowerCase();
   const filtered = (assessments ?? []).filter((a) => !trimmedSearch || a.title.toLowerCase().includes(trimmedSearch));
@@ -178,7 +230,7 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
   const paged = sorted.slice((page - 1) * DISPLAY_PAGE_SIZE, page * DISPLAY_PAGE_SIZE);
 
   return (
-    <main className="px-8 py-8">
+    <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
         <PageHeader title="Assessment Builder" subtitle="Create and manage standalone quizzes and assessments, assignable directly to learners." />
         {canManage && <CreateAssessmentMenu />}
@@ -231,10 +283,32 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
             onChange={(e) => {
               setSearchQuery(e.target.value);
               setPage(1);
+              setSelectedIds(new Set());
             }}
           />
         </div>
       </div>
+
+      {canManage && selectedIds.size > 0 && (
+        <div className="mt-4 flex items-center justify-between rounded-lg border border-border bg-slate-50 px-4 py-2.5">
+          <span className="text-sm font-medium text-primary">{selectedIds.size} selected</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="cursor-pointer text-sm font-medium text-secondary hover:text-primary hover:underline"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Clear
+            </button>
+            <Button size="sm" variant="outline" onClick={() => bulkArchiveMutation.mutate(Array.from(selectedIds))} isLoading={bulkArchiveMutation.isPending}>
+              Archive
+            </Button>
+            <Button size="sm" variant="outline" className="text-red-600 hover:bg-red-50" onClick={() => setBulkDeleteOpen(true)}>
+              Delete
+            </Button>
+          </div>
+        </div>
+      )}
 
       <Card className="mt-4 overflow-hidden p-0">
         {assessments === null ? (
@@ -252,9 +326,11 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
         ) : sorted.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">No assessments match this search.</div>
         ) : (
-          <table className="w-full table-fixed divide-y divide-border text-sm">
+          <div className="table-scroll">
+          <table className="w-full min-w-[640px] table-fixed divide-y divide-border text-sm">
             <colgroup>
-              <col className="w-[40%]" />
+              {canManage && <col className="w-10" />}
+              <col className="w-[35%]" />
               <col className="w-[15%]" />
               <col className="w-[15%]" />
               <col className="w-[15%]" />
@@ -262,6 +338,20 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
             </colgroup>
             <thead className="bg-slate-50">
               <tr>
+                {canManage && (
+                  <th className="w-10 px-4 py-2">
+                    <input
+                      type="checkbox"
+                      className="cursor-pointer"
+                      aria-label="Select all on this page"
+                      checked={paged.length > 0 && paged.every((a) => selectedIds.has(a.id))}
+                      ref={(el) => {
+                        if (el) el.indeterminate = paged.some((a) => selectedIds.has(a.id)) && !paged.every((a) => selectedIds.has(a.id));
+                      }}
+                      onChange={toggleSelectAllOnPage}
+                    />
+                  </th>
+                )}
                 <th className="px-4 py-2 text-left font-medium text-slate-600">Title</th>
                 <th className="px-4 py-2 text-left font-medium text-slate-600">Questions</th>
                 <th className="px-4 py-2 text-left font-medium text-slate-600">Status</th>
@@ -279,8 +369,27 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
                     router.push(`/studio/assessment/${assessment.id}`);
                   }}
                 >
+                  {canManage && (
+                    <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        className="cursor-pointer"
+                        aria-label={`Select ${assessment.title}`}
+                        checked={selectedIds.has(assessment.id)}
+                        onChange={() => toggleSelect(assessment.id)}
+                      />
+                    </td>
+                  )}
                   <td className="truncate px-4 py-3 text-sm font-medium text-primary" title={assessment.title}>
-                    {assessment.title}
+                    <div className="flex items-center gap-2.5">
+                      {/* Same "no fallback icon when blank" convention as `courses-list-client.tsx`'s
+                          own title-cell thumbnail. */}
+                      {assessment.imageUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element -- presigned R2 URL, no next/image domain config for it
+                        <img src={assessment.imageUrl} alt="" className="h-8 w-8 shrink-0 rounded object-cover" />
+                      )}
+                      <span className="min-w-0 truncate">{assessment.title}</span>
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-sm text-secondary">{assessment.questionCount}</td>
                   <td className="px-4 py-3 text-sm">
@@ -295,6 +404,7 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
                       <div className="flex justify-end">
                         <RowActionsMenu
                           onEdit={() => router.push(`/studio/assessment/${assessment.id}`)}
+                          onResults={() => router.push(`/studio/assessment/${assessment.id}/results`)}
                           onDelete={() => setDeleteTarget(assessment)}
                         />
                       </div>
@@ -304,6 +414,7 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 
@@ -324,6 +435,21 @@ function AssessmentBuilderInner({ canManage }: { canManage: boolean }) {
               }}
               isLoading={deleteMutation.isPending}
             >
+              Delete
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} title={`Delete ${selectedIds.size} assessment${selectedIds.size === 1 ? "" : "s"}?`}>
+        <div className="space-y-4">
+          <p className="text-sm text-secondary">This can&apos;t be undone. Are you sure you want to delete the selected assessments?</p>
+          {bulkDeleteMutation.isError && <p className="banner-error">{(bulkDeleteMutation.error as Error).message}</p>}
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setBulkDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => bulkDeleteMutation.mutate(Array.from(selectedIds))} isLoading={bulkDeleteMutation.isPending}>
               Delete
             </Button>
           </div>

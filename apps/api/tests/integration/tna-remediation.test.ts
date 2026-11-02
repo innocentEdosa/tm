@@ -5,6 +5,7 @@ import { seedTenant, seedUser, seedUserWithRole } from "../helpers/fixtures";
 import { closeTestPool, withTenantDb } from "../helpers/pg";
 import { departments } from "../../src/db/schema/departments";
 import { users } from "../../src/db/schema/users";
+import { validTnaValues } from "../helpers/tna-values";
 
 /** Mid-campaign roster remediation (gap fix): HR adding a missed participant or removing one added in
  * error, after an exercise has already started. Only meaningful once a roster exists (active/closed/
@@ -110,7 +111,7 @@ describe("TNA: mid-campaign participant remediation", () => {
         method: "POST",
         url: `/tenant/tna-assignments/${assignmentId}/responses/${responseId}/submit`,
         headers: missedHeaders,
-        payload: { values: { skill_gaps: "Gap", priority: "Low" } },
+        payload: { values: validTnaValues({ skill_gaps: "Gap", priority: "Low" }) },
       });
       expect(submit.statusCode).toBe(200);
 
