@@ -55,6 +55,12 @@ export interface FormLayoutConfig {
     label?: string;
     align?: "left" | "center" | "right" | "full";
   };
+  /** Platform-Wide AI-Assisted Form Inputs — the form-level AI master switch, set through the
+   * Form Builder's form settings panel. See `get-effective-form.ts`'s `EffectiveForm.aiEnabled`
+   * for how this is surfaced to the frontend. */
+  ai?: {
+    enabled?: boolean;
+  };
 }
 
 export interface ExpandedVersion {

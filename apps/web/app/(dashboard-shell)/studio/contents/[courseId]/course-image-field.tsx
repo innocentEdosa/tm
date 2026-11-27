@@ -134,6 +134,7 @@ export default function CourseImageField({
         onUse={handleReuse}
         usingId={reusingId}
         error={reuseError}
+        variant="grid"
       />
     </div>
   );

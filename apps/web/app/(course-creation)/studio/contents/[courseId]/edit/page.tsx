@@ -10,8 +10,9 @@ import CreateCourseClient from "@/app/(course-creation)/studio/contents/create/c
  * (`(dashboard-shell)/studio/contents/[courseId]/page.tsx`) is left fully in place — it's still
  * reachable directly.
  */
-export default async function EditCoursePage({ params }: { params: Promise<{ courseId: string }> }) {
+export default async function EditCoursePage({ params, searchParams }: { params: Promise<{ courseId: string }>; searchParams: Promise<{ tab?: string }> }) {
   const { courseId } = await params;
+  const { tab } = await searchParams;
   const headerList = await headers();
   const subdomain = headerList.get("x-tenant-subdomain") ?? "";
   const session = await getTenantSession(subdomain);
@@ -21,5 +22,5 @@ export default async function EditCoursePage({ params }: { params: Promise<{ cou
     redirect("/studio/contents");
   }
 
-  return <CreateCourseClient subdomain={subdomain} courseId={courseId} />;
+  return <CreateCourseClient subdomain={subdomain} courseId={courseId} initialStep={tab} />;
 }

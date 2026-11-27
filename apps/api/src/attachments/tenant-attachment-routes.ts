@@ -113,7 +113,7 @@ type ReuseResolution =
  * larger size cap), so nothing already valid for `course`/`course_author` can ever fail reuse *into* a
  * content item.
  */
-async function resolveReusableSourceFile(
+export async function resolveReusableSourceFile(
   tenantDb: Db,
   tenantId: string,
   sourceAttachmentId: string,

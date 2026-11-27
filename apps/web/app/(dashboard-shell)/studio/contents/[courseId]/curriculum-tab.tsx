@@ -110,6 +110,7 @@ function SortableContentItem({
   item,
   readOnly,
   showStatusToggle,
+  hiddenByModule = false,
   onToggleStatus,
   onEdit,
   onDelete,
@@ -117,6 +118,8 @@ function SortableContentItem({
   item: ContentItem;
   readOnly: boolean;
   showStatusToggle: boolean;
+  /** True for a published lesson inside a module that isn't published — learners can't see it. */
+  hiddenByModule?: boolean;
   onToggleStatus: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -141,6 +144,7 @@ function SortableContentItem({
         <span className="truncate text-sm font-medium text-primary">{item.title}</span>
       </div>
       <div className="flex shrink-0 items-center gap-2">
+        {hiddenByModule && <span className="text-xs text-muted">Hidden until module is published</span>}
         <StatusBadge status={item.status} />
         {!readOnly && (
           <Popover
@@ -241,6 +245,7 @@ function ModuleDropZone({ moduleId }: { moduleId: string }) {
 function ModuleContentItems({
   courseId,
   moduleId,
+  moduleStatus,
   contentItems: allContentItems,
   readOnly,
   showStatusToggle,
@@ -256,6 +261,7 @@ function ModuleContentItems({
 }: {
   courseId: string;
   moduleId: string;
+  moduleStatus: ContentStatus;
   contentItems: ContentItem[];
   readOnly: boolean;
   showStatusToggle: boolean;
@@ -288,6 +294,7 @@ function ModuleContentItems({
                 item={item}
                 readOnly={readOnly}
                 showStatusToggle={showStatusToggle}
+                hiddenByModule={showStatusToggle && moduleStatus !== "published" && item.status === "published"}
                 onToggleStatus={() => onToggleItemStatus(item)}
                 onEdit={() => onEditContent(item, target)}
                 onDelete={() => onDeleteItem(item)}
@@ -480,6 +487,7 @@ function SortableModule({
           <ModuleContentItems
             courseId={courseId}
             moduleId={moduleId}
+            moduleStatus={status}
             contentItems={contentItems}
             readOnly={readOnly}
             showStatusToggle={showStatusToggle}

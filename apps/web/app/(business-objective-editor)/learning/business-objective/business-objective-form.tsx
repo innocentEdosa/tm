@@ -24,6 +24,7 @@ import { ArrowLeft, Lightbulb } from "lucide-react";
 import { Card, Button, Input } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps, type FormRendererHandle } from "@tm/form-builder";
 import { tenantFetch } from "@/lib/tenant-api-client";
+import { requestFieldAssist } from "@/lib/ai-field-assist";
 import DepartmentPicker, { type DepartmentRef } from "./department-picker";
 import BusinessObjectiveCategoryCombobox from "./business-objective-category-combobox";
 
@@ -477,6 +478,17 @@ export default function BusinessObjectiveForm({
               fieldRenderers={BUSINESS_OBJECTIVE_FIELD_RENDERERS}
               hideActions
               subdomain={subdomain}
+              aiAssist={
+                effectiveForm?.aiEnabled
+                  ? {
+                      generate: (field, mode, context) =>
+                        requestFieldAssist(
+                          { source: "form-builder", formKey: FORM_KEY, fieldKey: field.fieldKey, mode, existingValue: (rendererValues as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
+                          subdomain,
+                        ),
+                    }
+                  : undefined
+              }
             />
           </BoFieldContext.Provider>
         </Card>

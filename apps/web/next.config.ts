@@ -46,6 +46,10 @@ const nextConfig: NextConfig = {
     return [
       { source: "/platform-api/:path*", destination: `${API_ORIGIN}/:path*` },
       { source: "/tenant-api/:path*", destination: `${API_ORIGIN}/:path*` },
+      // No cookie involved (the homepage's "Request a demo" form is unauthenticated, root-domain-only)
+      // — this proxy exists only so the browser never needs apps/api's CORS config to cooperate,
+      // same convenience the other two rewrites above give their own callers.
+      { source: "/public-api/:path*", destination: `${API_ORIGIN}/:path*` },
     ];
   },
   // Training Request Rename (spec 020) — the feature moved from /learning/tna to

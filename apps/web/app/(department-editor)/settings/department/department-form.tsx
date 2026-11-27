@@ -13,6 +13,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { Card, Button, Input } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps, type FormRendererHandle } from "@tm/form-builder";
+import { requestFieldAssist } from "@/lib/ai-field-assist";
 
 const API_BASE = "/tenant-api/tenant";
 const FORM_KEY = "department";
@@ -498,6 +499,17 @@ export default function DepartmentForm({ subdomain, departmentId }: { subdomain:
               fieldRenderers={DEPARTMENT_FIELD_RENDERERS}
               hideActions
               subdomain={subdomain}
+              aiAssist={
+                effectiveForm?.aiEnabled
+                  ? {
+                      generate: (field, mode, context) =>
+                        requestFieldAssist(
+                          { source: "form-builder", formKey: FORM_KEY, fieldKey: field.fieldKey, mode, existingValue: (rendererValues as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
+                          subdomain,
+                        ),
+                    }
+                  : undefined
+              }
             />
           </DepartmentFieldContext.Provider>
         </Card>

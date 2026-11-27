@@ -66,12 +66,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * throws `AiNotConfiguredError` rather than silently no-op-ing; the caller (`ai/routes.ts`) is
  * responsible for turning that into a clear user-facing error, not a fake empty response.
  */
-export async function invokeAi(input: ChatInput): Promise<ChatResult> {
+export async function invokeAi(input: ChatInput, options?: { timeoutMs?: number }): Promise<ChatResult> {
   if (!activeProvider.isConfigured()) {
     throw new AiNotConfiguredError();
   }
+  const timeoutMs = options?.timeoutMs ?? CHAT_TIMEOUT_MS;
   try {
-    return await withTimeout(activeProvider.chat(input), CHAT_TIMEOUT_MS);
+    return await withTimeout(activeProvider.chat(input), timeoutMs);
   } catch (err) {
     if (err instanceof AiTimeoutError) throw err;
     throw new AiProviderError(err);

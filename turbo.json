@@ -3,7 +3,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "env": ["API_ORIGIN"],
+      "env": ["API_ORIGIN", "ROOT_DOMAIN", "TENANT_RESOLVE_CACHE_SECRET"],
       "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "dev": {

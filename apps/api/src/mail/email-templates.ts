@@ -289,3 +289,32 @@ export function buildTnaReminderEmail(input: TnaReminderEmailInput): EmailTempla
   const { html, text } = renderShell(heading, blocks, "You can save your progress and come back before the deadline. You can also use the link in your original invitation email.");
   return { subject: heading, text, html };
 }
+
+export interface DemoRequestNotificationEmailInput {
+  fullName: string;
+  workEmail: string;
+  companyName: string;
+  country: string | null;
+  phone: string | null;
+  teamSize: string | null;
+  message: string | null;
+}
+
+/** Sent to `DEMO_REQUEST_NOTIFY_EMAIL` (demo-requests/demo-request-routes.ts) whenever someone
+ * submits the "Request a demo" form on the root-domain marketing homepage — an admin follow-up
+ * nudge, not a transactional email to the requester themselves. */
+export function buildDemoRequestNotificationEmail(input: DemoRequestNotificationEmailInput): EmailTemplateResult {
+  const heading = "New demo request";
+  const blocks: EmailBlock[] = [
+    paragraph("Someone requested a demo of GlacierHCM from the homepage."),
+    factRow("Name", input.fullName),
+    factRow("Work email", input.workEmail),
+    factRow("Company", input.companyName),
+    ...(input.country ? [factRow("Country", input.country)] : []),
+    ...(input.phone ? [factRow("Phone", input.phone)] : []),
+    ...(input.teamSize ? [factRow("Team size", input.teamSize)] : []),
+    ...(input.message ? [paragraph(escapeHtml(input.message))] : []),
+  ];
+  const { html, text } = renderShell(heading, blocks, "Reply directly to their work email to follow up.");
+  return { subject: `New demo request — ${input.companyName}`, text, html };
+}

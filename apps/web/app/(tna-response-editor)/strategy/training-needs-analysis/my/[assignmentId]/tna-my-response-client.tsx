@@ -15,6 +15,7 @@ import {
   type FormRendererHandle,
 } from "@tm/form-builder";
 import { tenantFetch } from "@/lib/tenant-api-client";
+import { requestFieldAssist } from "@/lib/ai-field-assist";
 
 const API_BASE = "/tenant-api/tenant";
 const FORM_KEY = "tna_response";
@@ -468,6 +469,17 @@ export default function TnaMyResponseClient({ subdomain, assignmentId }: { subdo
                 fieldRenderers={TNA_RESPONSE_FIELD_RENDERERS}
                 hideActions
                 subdomain={subdomain}
+                aiAssist={
+                  effectiveForm?.aiEnabled
+                    ? {
+                        generate: (field, mode, context) =>
+                          requestFieldAssist(
+                            { source: "form-builder", formKey: FORM_KEY, fieldKey: field.fieldKey, mode, existingValue: (values as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
+                            subdomain,
+                          ),
+                      }
+                    : undefined
+                }
               />
             </SubdomainContext.Provider>
           </Card>

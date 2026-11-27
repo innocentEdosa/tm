@@ -8,6 +8,7 @@ import { MoreHorizontal, X } from "lucide-react";
 import { Button, Input, Card, Badge, PageHeader, Pagination, Drawer } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps } from "@tm/form-builder";
 import { startBulkImport, fetchProcessingBulkImportJobs, pollBulkImportJob, downloadBulkImportErrorReport, type BulkImportResultRow } from "@/lib/team-bulk-import";
+import { requestFieldAssist } from "@/lib/ai-field-assist";
 import BulkImportModal from "@/app/_shared/team-bulk-import-modal";
 
 /** "Send N invite emails serially in one request" fix — what a reload (or a fresh browser session
@@ -917,6 +918,17 @@ export default function TeamSettingsClient({
               fieldRenderers={MEMBER_FIELD_RENDERERS}
               submitLabel={editingMemberId ? "Save changes" : "Add team member"}
               subdomain={subdomain}
+              aiAssist={
+                memberEffectiveForm?.aiEnabled
+                  ? {
+                      generate: (field, mode, context) =>
+                        requestFieldAssist(
+                          { source: "form-builder", formKey: "member", fieldKey: field.fieldKey, mode, existingValue: (memberRendererValues as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
+                          subdomain,
+                        ),
+                    }
+                  : undefined
+              }
             />
           </MemberFieldContext.Provider>
         </div>

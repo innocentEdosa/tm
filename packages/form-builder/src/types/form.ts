@@ -21,6 +21,12 @@ export interface EffectiveForm {
    * "Add another response" action instead of only ever edit-in-place. Enforcement lives server-
    * side in the consuming feature's own write route, never in this package. */
   allowMultipleResponses: boolean;
+  /** Platform-Wide AI-Assisted Form Inputs — the form-level master switch (`layout_config.ai.
+   * enabled`, set through the Form Builder). `false`/absent means no field in this form ever
+   * offers AI assistance, regardless of any individual field's own `validation.ai.enabled` —
+   * a consuming page only passes `<FormRenderer aiAssist>` when this is `true`, which is this
+   * package's own enforcement point (`FieldGrid` never renders the AI affordance otherwise). */
+  aiEnabled: boolean;
 }
 
 export * from "./field";

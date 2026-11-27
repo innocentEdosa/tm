@@ -1,4 +1,5 @@
 import { tenantFetch, uploadFileToPresignedUrl } from "@/lib/tenant-api-client";
+import { requestFieldAssist } from "@/lib/ai-field-assist";
 import type {
   Attachment,
   Course,
@@ -212,6 +213,14 @@ export interface CourseEditorApi {
    * already-uploaded video attachment so the authoring form can actually preview it (same
    * `/attachments/:id/download-url` route the learner-side player and `openAttachment` use). */
   getAttachmentDownloadUrl?(attachmentId: string): Promise<string>;
+
+  /** Platform-Wide AI-Assisted Form Inputs — only implemented by the tenant course editor adapter
+   * today (the platform-admin Course Marketplace editor shares this same `create-course-client.tsx`
+   * form but has no tenant context for `POST /tenant/ai/field-assist` to scope to); the AI button
+   * simply never renders wherever this is `undefined`, same optional-capability pattern as
+   * `startVideoUpload` above. `fieldKey` matches `field-assist-registry.ts`'s `"course-creation"`
+   * entries (`title`/`description`/`objectives`/`requirements`). */
+  generateFieldSuggestion?(fieldKey: string, mode: "generate" | "improve", existingValue: string | undefined, context: Record<string, unknown>): Promise<string>;
 }
 
 export { uploadFileToPresignedUrl };
@@ -404,6 +413,9 @@ export function tenantCourseEditorApi(subdomain: string): CourseEditorApi {
     async getAttachmentDownloadUrl(attachmentId) {
       const { data } = await tenantFetch<{ data: { downloadUrl: string } }>(`/attachments/${attachmentId}/download-url`, { subdomain });
       return data.downloadUrl;
+    },
+    async generateFieldSuggestion(fieldKey, mode, existingValue, context) {
+      return requestFieldAssist({ source: "system", systemFormKey: "course-creation", fieldKey, mode, existingValue, context }, subdomain);
     },
   };
 }

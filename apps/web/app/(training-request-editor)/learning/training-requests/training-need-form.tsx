@@ -17,6 +17,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { Card, Badge, Button, Input } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps, type FormRendererHandle } from "@tm/form-builder";
+import { requestFieldAssist } from "@/lib/ai-field-assist";
 import { STATUS_LABEL, STATUS_BADGE_VARIANT, type TrainingNeedStatus } from "@/app/(dashboard-shell)/learning/training-requests/status";
 
 const API_BASE = "/tenant-api/tenant";
@@ -364,6 +365,17 @@ export default function TrainingNeedForm({
               fieldRenderers={TNA_FIELD_RENDERERS}
               hideActions
               subdomain={subdomain}
+              aiAssist={
+                effectiveForm?.aiEnabled
+                  ? {
+                      generate: (field, mode, context) =>
+                        requestFieldAssist(
+                          { source: "form-builder", formKey: "training_needs_analysis", fieldKey: field.fieldKey, mode, existingValue: (rendererValues as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
+                          subdomain,
+                        ),
+                    }
+                  : undefined
+              }
             />
           </TnaFieldContext.Provider>
         </Card>

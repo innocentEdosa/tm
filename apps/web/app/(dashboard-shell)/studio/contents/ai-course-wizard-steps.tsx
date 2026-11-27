@@ -1,192 +1,35 @@
 "use client";
 
-import { useState } from "react";
-import { FileUp, Sparkles, X } from "lucide-react";
-import { Button, Input, Modal } from "@tm/ui";
-import { PillMultiSelect, PillSingleSelect, WizardStepperHeader, type WizardStep } from "./ai-course-wizard-fields";
+import { FileUp, X } from "lucide-react";
+import { Input } from "@tm/ui";
+import { PillMultiSelect, PillSingleSelect } from "./ai-course-wizard-fields";
 import {
   AI_CREATIVITY_OPTIONS,
   ASSESSMENT_OPTIONS,
   ATTEMPTS_PRESETS,
-  CERTIFICATION_OPTIONS,
   DENSITY_OPTIONS,
   DURATION_OPTIONS,
   type EssentialsFieldErrors,
   type ExperienceDesignFieldErrors,
-  FEEDBACK_OPTIONS,
   FORMAT_OPTIONS,
-  getEssentialsErrors,
-  getExperienceDesignErrors,
   QUESTION_COUNT_PRESETS,
   QUESTION_TYPE_OPTIONS,
   TONE_OPTIONS,
+  type AiCourseWizardAnswers,
 } from "./ai-course-wizard-types";
-import type { AiCourseWizardState } from "./ai-course-wizard-state";
 
-const AI_DOCUMENT_ACCEPT = ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp";
-const AI_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
+export const AI_DOCUMENT_ACCEPT = ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp";
+export const AI_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
 
-const STEPS: WizardStep[] = [
-  { key: "essentials", title: "Essentials" },
-  { key: "experience", title: "Experience Design" },
-  { key: "advanced", title: "Advanced Controls" },
-];
+/** The three questionnaire steps, as plain components — rendered by the full-page questionnaire
+ * (`create/ai/ai-questionnaire-client.tsx`). */
 
-export function AiCourseWizardModal({
-  open,
-  onClose,
-  onBack,
-  wizard,
-  onGenerate,
-  videoConfigured,
-}: {
-  open: boolean;
-  onClose: () => void;
-  /** Returns to the "Create a course" method picker — only reachable from step 0; later steps go
-   * back a step instead (see `handleHeaderBack`). */
-  onBack: () => void;
-  wizard: AiCourseWizardState;
-  onGenerate: () => void | Promise<void>;
-  /** Whether a video provider is configured server-side — gates "Video-based course" out of the
-   * format pills entirely when false, per this feature's own "hide, don't silently substitute"
-   * requirement (`create-course-menu.tsx`'s own `fetchVideoGenerationConfigured` check). */
-  videoConfigured: boolean;
-}) {
-  // Per-field, not a single top-of-step banner — keyed by field name across both steps ("topic",
-  // "duration", "format", etc.), so each field renders its own message right below it.
-  const [fieldErrors, setFieldErrors] = useState<EssentialsFieldErrors & ExperienceDesignFieldErrors>({});
-  const { stepIndex, setStepIndex, answers, updateAnswers, documentFile, setDocumentFile, documentError, setDocumentError, generating, generateError } =
-    wizard;
-
-  function clearFieldError(key: keyof (EssentialsFieldErrors & ExperienceDesignFieldErrors)) {
-    setFieldErrors((prev) => {
-      if (!(key in prev)) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  }
-
-  function handleHeaderBack() {
-    if (stepIndex > 0) {
-      setFieldErrors({});
-      setStepIndex(stepIndex - 1);
-    } else {
-      onBack();
-    }
-  }
-
-  function handleNext() {
-    if (stepIndex === 0) {
-      const errors = getEssentialsErrors(answers);
-      if (Object.keys(errors).length > 0) {
-        setFieldErrors(errors);
-        return;
-      }
-    }
-    if (stepIndex === 1) {
-      const errors = getExperienceDesignErrors(answers);
-      if (Object.keys(errors).length > 0) {
-        setFieldErrors(errors);
-        return;
-      }
-    }
-    setFieldErrors({});
-    setStepIndex(Math.min(stepIndex + 1, STEPS.length - 1));
-  }
-
-  function handleDocumentSelected(file: File | undefined) {
-    if (!file) return;
-    if (file.size > AI_DOCUMENT_MAX_BYTES) {
-      setDocumentError("That file is too large — PDF, DOCX, or images up to 10MB.");
-      return;
-    }
-    setDocumentError(null);
-    setDocumentFile(file);
-  }
-
-  const isLastStep = stepIndex === STEPS.length - 1;
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      onBack={handleHeaderBack}
-      title="AI-Assisted Generation"
-      titleIcon={
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-          <Sparkles className="h-4 w-4" />
-        </span>
-      }
-      size="lg"
-      scrollableBody
-      subHeader={<WizardStepperHeader steps={STEPS} currentIndex={stepIndex} />}
-    >
-      <div className="flex flex-col gap-5">
-        {generateError && <p className="banner-error">{generateError}</p>}
-
-        <div className="flex-1 flex flex-col gap-7">
-          {stepIndex === 0 && (
-            <StepEssentials
-              answers={answers}
-              updateAnswers={updateAnswers}
-              errors={fieldErrors}
-              clearFieldError={clearFieldError}
-              documentFile={documentFile}
-              documentError={documentError}
-              generating={generating}
-              onDocumentSelected={handleDocumentSelected}
-              onRemoveDocument={() => {
-                setDocumentFile(null);
-                setDocumentError(null);
-              }}
-            />
-          )}
-          {stepIndex === 1 && (
-            <StepExperienceDesign answers={answers} updateAnswers={updateAnswers} errors={fieldErrors} clearFieldError={clearFieldError} videoConfigured={videoConfigured} />
-          )}
-          {stepIndex === 2 && <StepAdvancedControls answers={answers} updateAnswers={updateAnswers} />}
-        </div>
-
-        {generating && (
-          <div className="banner-info flex items-center gap-3">
-            <span className="btn-spinner shrink-0 text-sky-600" aria-hidden="true" />
-            <p>
-              <span className="font-semibold">Generating your course</span> — this can take a little while. Feel free to close this; we&apos;ll take you to
-              it once it&apos;s ready.
-            </p>
-          </div>
-        )}
-
-        <div className="mt-1 flex items-center justify-between gap-3">
-          {stepIndex > 0 ? (
-            <Button type="button" variant="secondary" onClick={handleHeaderBack} disabled={generating}>
-              Back
-            </Button>
-          ) : (
-            <span />
-          )}
-          {isLastStep ? (
-            <Button type="button" onClick={onGenerate} isLoading={generating} disabled={generating}>
-              Generate course
-            </Button>
-          ) : (
-            <Button type="button" onClick={handleNext} disabled={generating}>
-              Next
-            </Button>
-          )}
-        </div>
-      </div>
-    </Modal>
-  );
+export interface StepProps {
+  answers: AiCourseWizardAnswers;
+  updateAnswers: (patch: Partial<AiCourseWizardAnswers>) => void;
 }
 
-interface StepProps {
-  answers: AiCourseWizardState["answers"];
-  updateAnswers: AiCourseWizardState["updateAnswers"];
-}
-
-function StepEssentials({
+export function StepEssentials({
   answers,
   updateAnswers,
   errors,
@@ -340,7 +183,7 @@ function StepEssentials({
   );
 }
 
-function StepExperienceDesign({
+export function StepExperienceDesign({
   answers,
   updateAnswers,
   errors,
@@ -360,6 +203,7 @@ function StepExperienceDesign({
     <>
       <PillSingleSelect
         label="What should be the course format?"
+        hint="Microlearning means short lessons of about 3 minutes each, so the course has more of them."
         options={formatOptions}
         value={answers.format}
         onChange={(format) => {
@@ -417,21 +261,14 @@ function StepExperienceDesign({
             <Input type="number" min={1} label="Custom number of attempts" value={answers.attemptsCustom} onChange={(e) => updateAnswers({ attemptsCustom: e.target.value })} />
           )}
 
-          <PillSingleSelect label="Feedback" options={FEEDBACK_OPTIONS} value={answers.feedback} onChange={(feedback) => updateAnswers({ feedback: feedback as typeof answers.feedback })} />
         </div>
       )}
 
-      <PillSingleSelect
-        label="Certification"
-        options={CERTIFICATION_OPTIONS}
-        value={answers.certification}
-        onChange={(certification) => updateAnswers({ certification: certification as typeof answers.certification })}
-      />
     </>
   );
 }
 
-function StepAdvancedControls({ answers, updateAnswers }: StepProps) {
+export function StepAdvancedControls({ answers, updateAnswers }: StepProps) {
   return (
     <>
       <PillMultiSelect label="AI creativity" options={AI_CREATIVITY_OPTIONS} selected={answers.aiCreativity} onChange={(aiCreativity) => updateAnswers({ aiCreativity })} />
@@ -452,7 +289,7 @@ function StepAdvancedControls({ answers, updateAnswers }: StepProps) {
       </div>
 
       <PillSingleSelect
-        label="Overall tone for video courses"
+        label="Tone"
         options={TONE_OPTIONS}
         value={answers.tone}
         onChange={(tone) => updateAnswers({ tone: tone as typeof answers.tone })}

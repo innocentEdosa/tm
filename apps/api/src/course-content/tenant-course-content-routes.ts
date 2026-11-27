@@ -1,3 +1,4 @@
+import { filterToLearnerVisible, seesLearnerCurriculum } from "../courses/learner-curriculum";
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
@@ -129,8 +130,13 @@ const tenantCourseContentRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 
-      const moduleRows = await request.tenantDb.select().from(courseModules).where(eq(courseModules.courseId, courseId)).orderBy(courseModules.position);
-      const itemRows = await request.tenantDb.select().from(contentItems).where(eq(contentItems.courseId, courseId)).orderBy(contentItems.position);
+      const allModuleRows = await request.tenantDb.select().from(courseModules).where(eq(courseModules.courseId, courseId)).orderBy(courseModules.position);
+      const allItemRows = await request.tenantDb.select().from(contentItems).where(eq(contentItems.courseId, courseId)).orderBy(contentItems.position);
+      // Learners (and anyone viewing as one) only see published modules and, in them, published lessons;
+      // the authoring screens keep the full list so drafts can be edited and published.
+      const { modules: moduleRows, items: itemRows } = (await seesLearnerCurriculum(request.tenantDb, request.user!.id, wantsLearnerView(request.query)))
+        ? filterToLearnerVisible(allModuleRows, allItemRows)
+        : { modules: allModuleRows, items: allItemRows };
 
       const userById = await buildUserById(request.tenantDb, [
         ...moduleRows.flatMap((m) => [m.createdByUserId, m.updatedByUserId]).filter((id): id is string => !!id),

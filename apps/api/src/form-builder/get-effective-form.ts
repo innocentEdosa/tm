@@ -55,6 +55,13 @@ export interface EffectiveForm {
    * respondent may have at most one response; enforcement of that limit still lives in the
    * consuming feature's own write route, never here (see get-effective-form.ts module doc). */
   allowMultipleResponses: boolean;
+  /** Platform-Wide AI-Assisted Form Inputs — mirrors `layout_config.ai.enabled` (default `false`
+   * when unset, same fail-closed default as every other opt-in flag in this module). The
+   * `POST /tenant/ai/field-assist` route (`ai/field-assist-routes.ts`) re-derives this same value
+   * itself before generating anything for a `source: "form-builder"` request — this field on the
+   * read response is for the frontend's own "show the AI button at all" decision, never trusted
+   * as the authorization check on its own. */
+  aiEnabled: boolean;
 }
 
 /**
@@ -252,5 +259,12 @@ export async function getEffectiveForm(
     .where(and(eq(tenantFormCtaOverrides.tenantId, tenantId), eq(tenantFormCtaOverrides.formDefinitionId, definition.id)));
   const cta = (ctaOverride?.cta as FormLayoutConfig["cta"] | undefined) ?? layoutConfig?.cta ?? null;
 
-  return { formKey, formVersionId: version.id, steps: effectiveSteps, cta, allowMultipleResponses: definition.allowMultipleResponses };
+  return {
+    formKey,
+    formVersionId: version.id,
+    steps: effectiveSteps,
+    cta,
+    allowMultipleResponses: definition.allowMultipleResponses,
+    aiEnabled: layoutConfig?.ai?.enabled === true,
+  };
 }

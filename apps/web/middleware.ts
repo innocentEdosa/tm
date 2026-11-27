@@ -130,15 +130,28 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
 
   const { pathname } = request.nextUrl;
 
-  // /tenant-api/* and /platform-api/* are next.config.ts's own browser-facing rewrite proxies
-  // (Tenant Authentication Configuration / Super Admin Authentication specs) — pass through
-  // untouched, never rewritten here. Those routes already receive `subdomain` as an explicit query
-  // param from the client (research.md §4 addendum) and independently re-resolve it server-side;
-  // they don't need this middleware's `x-tenant-subdomain` header at all. Critically,
+  // /tenant-api/*, /platform-api/*, and /public-api/* are next.config.ts's own browser-facing
+  // rewrite proxies (Tenant Authentication Configuration / Super Admin Authentication specs, and
+  // the "Request a demo" form) — pass through untouched, never rewritten here. The first two
+  // already receive `subdomain` as an explicit query param from the client (research.md §4
+  // addendum) and independently re-resolve it server-side; /public-api/* routes need no tenant
+  // context at all (they're root-domain-only features). Critically,
   // `NextResponse.rewrite(..., { request: { headers } })` does not reliably preserve a POST body —
   // confirmed via real-browser testing (login silently received an empty body through this path) —
   // so these proxy paths must never go through the rewrite branches below.
-  if (pathname.startsWith("/tenant-api/") || pathname.startsWith("/platform-api/")) {
+  // The one exception: a SCORM package's own files. The learner player opens a package's entry page with
+  // `?subdomain=` appended, but that page then loads its other files (an AI video lesson's `video.mp4`,
+  // for one) with plain RELATIVE urls, which can't carry the parameter — so the API rejected them with a
+  // 401 and the video never played. The tenant is already known here from the host name (the same label
+  // the session cookie is scoped to), so it is added for exactly this read-only route and only when the
+  // request didn't bring its own. A GET, so none of the POST-body trouble described above applies.
+  if (request.method === "GET" && /^\/tenant-api\/tenant\/scorm\/packages\/[^/]+\/files\//.test(pathname) && !request.nextUrl.searchParams.has("subdomain")) {
+    const withTenant = request.nextUrl.clone();
+    withTenant.searchParams.set("subdomain", label);
+    return NextResponse.rewrite(withTenant);
+  }
+
+  if (pathname.startsWith("/tenant-api/") || pathname.startsWith("/platform-api/") || pathname.startsWith("/public-api/")) {
     return NextResponse.next();
   }
 

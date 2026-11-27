@@ -1,3 +1,4 @@
+import { filterToLearnerVisible } from "./learner-curriculum";
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, inArray } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
@@ -64,7 +65,7 @@ const tenantCourseCardDataRoutes: FastifyPluginAsync = async (fastify) => {
         return { success: true, data: {} };
       }
 
-      const [courseRows, moduleRows, itemRows, progressRows, authorRows, reviewRows] = await Promise.all([
+      const [courseRows, allModuleRows, allItemRows, progressRows, authorRows, reviewRows] = await Promise.all([
         request.tenantDb.select({ id: courses.id, outlineOrder: courses.outlineOrder }).from(courses).where(inArray(courses.id, visibleIds)),
         request.tenantDb.select().from(courseModules).where(inArray(courseModules.courseId, visibleIds)).orderBy(courseModules.position),
         request.tenantDb.select().from(contentItems).where(inArray(contentItems.courseId, visibleIds)).orderBy(contentItems.position),
@@ -76,6 +77,9 @@ const tenantCourseCardDataRoutes: FastifyPluginAsync = async (fastify) => {
         request.tenantDb.select().from(courseAuthors).where(inArray(courseAuthors.courseId, visibleIds)),
         request.tenantDb.select().from(courseReviews).where(inArray(courseReviews.courseId, visibleIds)),
       ]);
+
+      // Always the learner's view (see above): unpublished modules, their lessons, and draft lessons are not shown.
+      const { modules: moduleRows, items: itemRows } = filterToLearnerVisible(allModuleRows, allItemRows);
 
       const userById = await buildUserById(request.tenantDb, [
         ...moduleRows.flatMap((m) => [m.createdByUserId, m.updatedByUserId]).filter((id): id is string => !!id),

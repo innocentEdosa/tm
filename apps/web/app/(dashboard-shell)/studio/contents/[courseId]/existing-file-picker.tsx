@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Image from "next/image";
-import { ChevronLeft, ChevronRight, File as FileIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight, File as FileIcon, Loader2 } from "lucide-react";
 import { Button, Badge, Drawer } from "@tm/ui";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import type { TenantFile } from "@/lib/course-api-types";
@@ -29,6 +29,7 @@ export default function ExistingFilePicker({
   onUse,
   usingId,
   error,
+  variant = "list",
 }: {
   open: boolean;
   onClose: () => void;
@@ -37,6 +38,11 @@ export default function ExistingFilePicker({
   onUse: (file: TenantFile) => void;
   usingId: string | null;
   error?: string | null;
+  /** "grid" is for images — bigger thumbnails, no filename/Use button, click-the-thumbnail-to-select
+   * (what you'd expect picking an image). "list" (default) keeps the filename/size/Use-button row,
+   * which non-image resources (PDFs, docs, etc.) still need since a thumbnail alone can't tell them
+   * apart the way an image can. */
+  variant?: "list" | "grid";
 }) {
   const api = useCourseEditorApi();
   const [page, setPage] = useState(0);
@@ -69,35 +75,64 @@ export default function ExistingFilePicker({
         <p className="py-10 text-center text-sm text-muted">No reusable files yet.</p>
       ) : (
         <>
-          <ul className="flex flex-col gap-2">
-            {pageFiles.map((f) => (
-              <li key={f.id} className="surface-card flex items-center justify-between gap-3 rounded-lg! px-3! py-2!">
-                <div className="flex min-w-0 items-center gap-2">
-                  {f.thumbnailUrl ? (
-                    <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-border">
-                      <Image src={f.thumbnailUrl} alt={f.fileName} fill sizes="36px" className="object-cover" />
+          {variant === "grid" ? (
+            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {pageFiles.map((f) => (
+                <li key={f.id}>
+                  <button
+                    type="button"
+                    disabled={usingId !== null}
+                    onClick={() => onUse(f)}
+                    title={f.fileName}
+                    className="relative aspect-square w-full cursor-pointer overflow-hidden rounded-xl border border-border bg-slate-100 transition hover:border-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {f.thumbnailUrl ? (
+                      <Image src={f.thumbnailUrl} alt="" fill sizes="160px" className="object-cover" />
+                    ) : (
+                      <span className="flex h-full w-full items-center justify-center text-secondary">
+                        <FileIcon className="h-6 w-6" />
+                      </span>
+                    )}
+                    {usingId === f.id && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-white/70">
+                        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {pageFiles.map((f) => (
+                <li key={f.id} className="surface-card flex items-center justify-between gap-3 rounded-lg! px-3! py-2!">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {f.thumbnailUrl ? (
+                      <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-border">
+                        <Image src={f.thumbnailUrl} alt={f.fileName} fill sizes="36px" className="object-cover" />
+                      </div>
+                    ) : (
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 text-secondary">
+                        <FileIcon className="h-4 w-4" />
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-primary" title={f.fileName}>
+                        {f.fileName}
+                      </p>
+                      <p className="flex items-center gap-1.5 text-xs text-muted">
+                        <Badge variant="neutral">{formatFileType(f.contentType)}</Badge>
+                        {formatFileSize(f.sizeBytes)} · {formatDate(f.createdAt)}
+                      </p>
                     </div>
-                  ) : (
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 text-secondary">
-                      <FileIcon className="h-4 w-4" />
-                    </span>
-                  )}
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-primary" title={f.fileName}>
-                      {f.fileName}
-                    </p>
-                    <p className="flex items-center gap-1.5 text-xs text-muted">
-                      <Badge variant="neutral">{formatFileType(f.contentType)}</Badge>
-                      {formatFileSize(f.sizeBytes)} · {formatDate(f.createdAt)}
-                    </p>
                   </div>
-                </div>
-                <Button type="button" variant="outline" size="sm" disabled={usingId !== null} isLoading={usingId === f.id} onClick={() => onUse(f)}>
-                  Use
-                </Button>
-              </li>
-            ))}
-          </ul>
+                  <Button type="button" variant="outline" size="sm" disabled={usingId !== null} isLoading={usingId === f.id} onClick={() => onUse(f)}>
+                    Use
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
           {pageCount > 1 && (
             <div className="mt-4 flex items-center justify-between">
               <button

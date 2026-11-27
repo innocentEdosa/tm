@@ -1,11 +1,10 @@
 import { tenantFetch } from "./tenant-api-client";
 
 /**
- * Client-side counterpart of `apps/api/src/ai/video-generation-routes.ts` — used by the AI course
- * wizard (`ai-course-wizard-modal.tsx`, to decide whether "Video-based course" should even be
- * offered) and the course editor's `external-import-form.tsx` (to show "Generating video…"/failed
- * states on a lesson created in video mode, instead of the plain SCORM-anchor URL editor a manually
- * created placeholder would show).
+ * Client-side counterpart of `apps/api/src/ai/video-generation-routes.ts` — used by the course
+ * editor's `external-import-form.tsx` to show "Generating video…"/failed states on a lesson created
+ * in video mode, instead of the plain SCORM-anchor URL editor a manually created placeholder would
+ * show. (Whether video is offered at all is `fetchDraftStatus` in `ai-course-drafts.ts`.)
  */
 export type VideoGenerationJobStatus = "pending" | "succeeded" | "failed";
 
@@ -14,15 +13,6 @@ export interface VideoGenerationJobSummary {
   status: VideoGenerationJobStatus;
   errorMessage: string | null;
   createdAt: string;
-}
-
-/** `GET /tenant/ai/video-generation/status` — whether a video provider is configured server-side.
- * Checked once (e.g. when the wizard opens) so "Video-based course" can be hidden outright rather
- * than shown and then failing at submit time — this feature's own "hide, don't silently substitute"
- * requirement. */
-export async function fetchVideoGenerationConfigured(subdomain: string): Promise<boolean> {
-  const { data } = await tenantFetch<{ data: { configured: boolean } }>("/ai/video-generation/status", { subdomain });
-  return data.configured;
 }
 
 /** The most recent jobs for one video lesson (a course can have many, one per lesson) — newest

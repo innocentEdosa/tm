@@ -40,10 +40,30 @@ export interface FieldAppearanceConfig {
   accentColor?: string;
 }
 
+/** Platform-Wide AI-Assisted Form Inputs — per-field AI configuration, `text`/`textarea` fields
+ * only (`AI_ASSIST_FIELD_TYPES`, apps/web's `ai-field-assist-types.ts`). `enabled: undefined` (the
+ * field has never been configured) behaves as enabled whenever the form-level switch
+ * (`FormCta`'s sibling `EffectiveForm.aiEnabled`) is on — only an explicit `false` here overrides
+ * that and turns AI off for this one field, which is why there is no three-state "inherit" value:
+ * omission already means inherit. */
+export interface FieldAiConfig {
+  enabled?: boolean;
+  /** Free-text guidance an admin can add for this specific field (e.g. "Keep it under two
+   * sentences and avoid jargon") — appended to the generation prompt verbatim as untrusted
+   * authoring content, never as a system-level instruction (see apps/api's
+   * `ai/field-assist-routes.ts` doc comment on why). */
+  instructions?: string;
+  /** Other field keys (in the same form) whose current values are worth sending as context when
+   * generating this field — e.g. a "description" field listing "title"/"category". Omitted/empty
+   * means the backend falls back to every other field in the form with a non-empty value. */
+  contextFields?: string[];
+}
+
 export interface FieldValidationConfig {
   min?: number;
   max?: number;
   pattern?: string;
+  ai?: FieldAiConfig;
   /** `select`/`multiselect`/`radio` — lets a respondent add their own entries alongside the
    * configured `options` presets, rather than being limited to exactly that list. */
   allowCustomOptions?: boolean;

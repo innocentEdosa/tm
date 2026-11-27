@@ -186,6 +186,7 @@ export default function AssessmentImagePanel({
         onUse={handleReuse}
         usingId={reusingId}
         error={reuseError}
+        variant="grid"
       />
     </div>
   );

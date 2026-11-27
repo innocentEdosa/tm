@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
+import { isLessonModulePublished } from "../courses/learner-curriculum";
 import { requireAnyPermission, userHasAnyPermission } from "../permissions/require-permission";
 import { contentItems } from "../db/schema/course-content";
 import { courses } from "../db/schema/courses";
@@ -59,6 +60,8 @@ const tenantQuizRoutes: FastifyPluginAsync = async (fastify) => {
       const visible = item.courseId ? await isCourseVisibleToCaller(tenantDb, userId, item.courseId) : await isContentItemVisibleToCaller(tenantDb, userId, item.id);
       if (!visible) return { item: null, course: null, canManage: false } as const;
       if (requirePublished && item.status !== "published") return { item: null, course: null, canManage: false } as const;
+      // A quiz inside an unpublished module is hidden even if the quiz itself is published.
+      if (requirePublished && !(await isLessonModulePublished(tenantDb, item.moduleId))) return { item: null, course: null, canManage: false } as const;
     }
     if (!item.courseId) {
       return { item, course: null, canManage } as const;
@@ -198,7 +201,7 @@ const tenantQuizRoutes: FastifyPluginAsync = async (fastify) => {
         const visible = item.courseId
           ? await isCourseVisibleToCaller(request.tenantDb, request.user!.id, item.courseId)
           : await isContentItemVisibleToCaller(request.tenantDb, request.user!.id, item.id);
-        if (visible && item.status === "published") {
+        if (visible && item.status === "published" && (await isLessonModulePublished(request.tenantDb, item.moduleId))) {
           visibleItems.push(item);
         }
       }

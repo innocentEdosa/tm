@@ -20,6 +20,8 @@ export { Drawer } from "./drawer";
 export type { DrawerProps, DrawerSide } from "./drawer";
 export { Popover, PopoverMenuItem } from "./popover";
 export type { PopoverProps, PopoverMenuItemProps } from "./popover";
+export { AiFieldAssist } from "./ai-field-assist";
+export type { AiFieldAssistProps, AiFieldAssistMode } from "./ai-field-assist";
 export { Toast } from "./toast";
 export type { ToastProps, ToastVariant } from "./toast";
 export { StarRating } from "./star-rating";

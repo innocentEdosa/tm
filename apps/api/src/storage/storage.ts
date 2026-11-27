@@ -56,6 +56,6 @@ export function putObject(key: string, body: Buffer, contentType: string): Promi
   return activeClient.putObject(key, body, contentType);
 }
 
-export function getObjectStream(key: string): Promise<{ stream: NodeJS.ReadableStream; contentType?: string } | null> {
-  return activeClient.getObjectStream(key);
+export function getObjectStream(key: string, range?: { start: number; end: number }): Promise<{ stream: NodeJS.ReadableStream; contentType?: string; contentLength?: number } | null> {
+  return activeClient.getObjectStream(key, range);
 }

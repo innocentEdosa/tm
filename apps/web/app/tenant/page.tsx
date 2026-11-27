@@ -1,20 +1,22 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getTenantSession } from "@/lib/tenant-session";
-import TenantLoginForm from "./tenant-login-form";
-
-const API_ORIGIN = process.env.API_ORIGIN ?? "http://localhost:3001";
 
 /**
  * Server Component. Reads `x-tenant-subdomain` (set only by middleware.ts, never client-settable —
- * Spec 4). Calls apps/api directly, server-to-server (never through the browser-facing
- * `/tenant-api/*` rewrite — that's for client-side fetches only, research.md §4-5 of Spec 4/5).
+ * Spec 4) — middleware rewrites every tenant subdomain's bare "/" here.
  *
- * - No session, or session invalid: renders the config-driven login form (only the methods
- *   actually enabled for this tenant — spec FR-007).
+ * Pure routing gate now — the login form itself moved to `/login` (shared with the root domain) so
+ * the bare "/" can host the marketing homepage instead (app/page.tsx). Dozens of pages across the
+ * app already `redirect("/tenant")` as their "not authenticated" fallback; rather than touch every
+ * one of those call sites, this page keeps acting as the stable landing gate they all point at —
+ * it just forwards an unauthenticated visitor one hop further, to `/login`, instead of rendering the
+ * form inline.
+ *
+ * - No session, or session invalid: redirects to `/login` (only the auth methods actually enabled
+ *   for this tenant render there — spec FR-007).
  * - Valid session, still must change password: redirects to /set-password (FR-013a).
- * - Valid session, real password set: redirects to /dashboard (Role-Based Dashboard Shell spec) —
- *   this page no longer renders its own authenticated view now that a real shell exists.
+ * - Valid session, real password set: redirects to /dashboard (Role-Based Dashboard Shell spec).
  */
 export default async function TenantLandingPage() {
   const headerList = await headers();
@@ -30,23 +32,8 @@ export default async function TenantLandingPage() {
   }
 
   const session = await getTenantSession(subdomain);
-  if (session.authenticated) {
-    redirect(session.mustChangePassword ? "/set-password" : "/dashboard");
+  if (!session.authenticated) {
+    redirect("/login");
   }
-
-  const resolveRes = await fetch(
-    `${API_ORIGIN}/tenant-routing/resolve?subdomain=${encodeURIComponent(subdomain)}`,
-    { cache: "no-store" },
-  );
-  const resolveBody = (await resolveRes.json().catch(() => null)) as {
-    data?: { tenantName?: string; enabledAuthMethods?: string[] };
-  } | null;
-
-  return (
-    <TenantLoginForm
-      subdomain={subdomain}
-      tenantName={resolveBody?.data?.tenantName ?? subdomain}
-      enabledAuthMethods={resolveBody?.data?.enabledAuthMethods ?? []}
-    />
-  );
+  redirect(session.mustChangePassword ? "/set-password" : "/dashboard");
 }

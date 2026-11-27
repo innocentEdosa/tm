@@ -34,7 +34,7 @@ const VIDEO_JOB_CONCURRENCY = 3;
 /** `VIDEO_PROVIDER_AVATAR_POOL` — `avatarId:voiceId,avatarId:voiceId,...`, the curated internal
  * list an admin never sees directly (this feature's own "no admin-facing picker in v1" decision).
  * One pair is picked at random per course generation and reused for every lesson in that course. */
-function pickRandomAvatarPair(): { avatarId: string; voiceId: string } | null {
+export function pickRandomAvatarPair(): { avatarId: string; voiceId: string } | null {
   const raw = process.env.VIDEO_PROVIDER_AVATAR_POOL?.trim();
   if (!raw) return null;
   const pairs = raw

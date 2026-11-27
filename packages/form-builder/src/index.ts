@@ -2,7 +2,7 @@
 // (components/, fields/, hooks/) are not meant to be imported directly by consumers.
 
 export { FormRenderer } from "./components/FormRenderer/FormRenderer";
-export type { FormRendererProps, FormRendererHandle } from "./components/FormRenderer/FormRenderer";
+export type { FormRendererProps, FormRendererHandle, FormRendererAiAssist } from "./components/FormRenderer/FormRenderer";
 export { FormPreview } from "./components/FormPreview/FormPreview";
 export { useEffectiveForm } from "./hooks/use-effective-form";
 export type { FieldRendererProps } from "./fields";

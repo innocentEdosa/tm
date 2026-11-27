@@ -1,19 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { FileText, Layers, ListChecks, Plus, Route, Sparkles, UploadCloud } from "lucide-react";
 import { Button, ContentTypeCard, Input, Modal } from "@tm/ui";
 import { useCourseEditorApi } from "@/lib/course-editor-context";
 import { uploadFileToPresignedUrl } from "@/lib/course-editor-adapter";
-import { useOptionalSubdomain } from "@/lib/subdomain-context";
-import { generateCourseFromAi } from "@/lib/ai-course-generation";
-import { fetchVideoGenerationConfigured } from "@/lib/ai-video-generation";
-import { AiCourseWizardModal } from "./ai-course-wizard-modal";
-import { useAiCourseWizardState } from "./ai-course-wizard-state";
-import { buildPromptFromAnswers } from "./ai-course-wizard-prompt";
-import { canGenerate } from "./ai-course-wizard-types";
 
 type ContentType = "course" | "quiz_assignment" | "learning_path";
 type CourseMethod = "ai" | "manual" | "scorm";
@@ -56,11 +49,9 @@ const CONTENT_TYPE_LABEL: Record<ContentType, string> = {
  * (`/studio/assessment/new`, `api.supportsStandaloneAssessment`) instead of the "coming
  * soon" note it used to show; Learning path still has no backend concept, so it's the only one left
  * routing to that note — same convention as every other unbuilt entry point in this feature (e.g.
- * `content-item-type-picker.tsx`'s own AI option). "Generate with AI" opens straight into the
- * `AiCourseWizardModal` (`ai-course-wizard-modal.tsx`) — a 3-step guided questionnaire (Essentials /
- * Experience Design / Advanced Controls) plus an optional supporting-document upload. Its answers are
- * flattened into a plain-text prompt (`buildPromptFromAnswers`) for the existing prompt-only backend
- * until a follow-up task teaches it to accept the structured answers directly.
+ * `content-item-type-picker.tsx`'s own AI option). "Generate with AI" navigates to the full-page
+ * questionnaire (`create/ai`), which creates a saved draft and continues from there — outline review,
+ * lesson review, then course creation — rather than generating anything in a modal.
  */
 export default function CreateCourseMenu({
   editorBasePath = "/studio/contents",
@@ -75,55 +66,14 @@ export default function CreateCourseMenu({
 }) {
   const router = useRouter();
   const api = useCourseEditorApi();
-  // Optional, not `useSubdomain()` — this component is also rendered on the platform
-  // course-marketplace page, which has no `SubdomainProvider` at all (no tenant subdomain concept
-  // there). Only ever actually read when `api.supportsAiGeneration` is true, which is tenant-only.
-  const subdomain = useOptionalSubdomain();
   const [typeModalOpen, setTypeModalOpen] = useState(false);
   const [selectedType, setSelectedType] = useState<ContentType | null>(null);
   const [courseMethodModalOpen, setCourseMethodModalOpen] = useState(false);
   const [selectedCourseMethod, setSelectedCourseMethod] = useState<CourseMethod | null>(null);
   const [comingSoonType, setComingSoonType] = useState<ContentType | null>(null);
-  const [aiModalOpen, setAiModalOpen] = useState(false);
-  // Deliberately lives in the parent, not inside `AiCourseWizardModal` — `Modal` unmounts its
-  // children whenever `open` is false, so anything that must survive "admin closes the wizard mid-fill
-  // or mid-generation" has to live one level up. See `ai-course-wizard-state.ts` for the full rationale.
-  const aiWizard = useAiCourseWizardState();
   const [scormModalOpen, setScormModalOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  // AI Video-Lesson Generation — whether "Video-based course" should be offered as a real option in
-  // the wizard, per this feature's own "hide, don't silently substitute" requirement (unlike
-  // AI_PROVIDER_API_KEY for text generation, which is never checked client-side and just fails at
-  // submit time instead). Defaults to hidden until the check resolves, not shown-then-yanked.
-  const [videoConfigured, setVideoConfigured] = useState(false);
-
-  useEffect(() => {
-    if (!subdomain || !api.supportsAiGeneration) return;
-    let cancelled = false;
-    fetchVideoGenerationConfigured(subdomain)
-      .then((configured) => {
-        if (!cancelled) setVideoConfigured(configured);
-      })
-      .catch(() => {
-        if (!cancelled) setVideoConfigured(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [subdomain, api.supportsAiGeneration]);
-
-  // Guards the async generation handler's own `setState` calls against firing after this component
-  // has unmounted (e.g. the admin navigates fully away from the courses list mid-generation) — the
-  // request itself is intentionally never aborted (this feature's own choice: a generation already
-  // in flight finishes and still creates the draft course even if its own UI is gone by then).
-  const isMountedRef = useRef(true);
-  useEffect(() => {
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
   function openTypeModal() {
     setSelectedType(null);
     setTypeModalOpen(true);
@@ -150,7 +100,7 @@ export default function CreateCourseMenu({
     setSelectedCourseMethod(method);
     setCourseMethodModalOpen(false);
     if (method === "ai") {
-      setAiModalOpen(true);
+      router.push("/studio/contents/create/ai");
     } else if (method === "manual") {
       if (manualCreateHref) {
         router.push(manualCreateHref);
@@ -172,34 +122,6 @@ export default function CreateCourseMenu({
       setCreateError((err as Error).message);
     } finally {
       setCreating(false);
-    }
-  }
-
-  async function handleGenerateCourse() {
-    if (aiWizard.generating) return; // guards against a duplicate submission from a double click
-    if (!canGenerate(aiWizard.answers)) {
-      aiWizard.setGenerateError("Fill in the required Essentials and Experience Design fields before generating.");
-      return;
-    }
-    if (!subdomain) return; // unreachable — the entry point is hidden whenever supportsAiGeneration is false
-
-    aiWizard.setGenerateError(null);
-    aiWizard.setGenerating(true);
-    try {
-      const prompt = buildPromptFromAnswers(aiWizard.answers);
-      const videoMode = videoConfigured && aiWizard.answers.format === "Video-based course";
-      const interactiveMode = aiWizard.answers.format === "Interactive course";
-      const scenarioMode = aiWizard.answers.format === "Scenario-based course";
-      const { courseId } = await generateCourseFromAi({ subdomain, prompt, documentFile: aiWizard.documentFile, videoMode, interactiveMode, scenarioMode });
-      if (!isMountedRef.current) return;
-      aiWizard.reset();
-      setAiModalOpen(false);
-      router.push(`${editorBasePath}/${courseId}/edit`);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      aiWizard.setGenerateError((err as Error).message);
-    } finally {
-      if (isMountedRef.current) aiWizard.setGenerating(false);
     }
   }
 
@@ -272,18 +194,6 @@ export default function CreateCourseMenu({
           </div>
         </div>
       </Modal>
-
-      <AiCourseWizardModal
-        open={aiModalOpen}
-        onClose={() => setAiModalOpen(false)}
-        onBack={() => {
-          setAiModalOpen(false);
-          setCourseMethodModalOpen(true);
-        }}
-        wizard={aiWizard}
-        onGenerate={handleGenerateCourse}
-        videoConfigured={videoConfigured}
-      />
 
       <Modal open={comingSoonType !== null} onClose={() => setComingSoonType(null)} title="Coming soon">
         <p className="text-sm text-secondary">

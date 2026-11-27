@@ -785,6 +785,24 @@ export const CourseService = {
       })
       .where(eq(courseModules.id, moduleId))
       .returning();
+
+    // Publishing a module publishes every lesson under it. Only lessons still in draft are touched:
+    // an archived lesson stays archived, and a video whose upload hasn't finished stays a draft (it
+    // can't be published until it has — see `updateLesson`). Un-publishing a module leaves its lessons'
+    // own status alone: they simply stop being shown while the module is hidden, and are visible again
+    // as the lessons they were once the module is re-published.
+    if (input.status === "published" && existing.status !== "published") {
+      await ctx.db
+        .update(contentItems)
+        .set({ status: "published", updatedByUserId: ctx.userId, updatedAt: new Date() })
+        .where(
+          and(
+            eq(contentItems.moduleId, moduleId),
+            eq(contentItems.status, "draft"),
+            sql`not (${contentItems.type} = 'video' and coalesce((${contentItems.payload}->>'uploadPending')::boolean, false))`,
+          ),
+        );
+    }
     await revertToDraftIfPublished(ctx.db, existing.courseId);
 
     return ok(updated);

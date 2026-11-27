@@ -39,6 +39,7 @@ export interface StorageClient {
    * (research.md §3, spec 027). */
   putObject(key: string, body: Buffer, contentType: string): Promise<void>;
   /** Server-side direct read, streamed — backs the SCORM package file-proxy route (research.md §3/§7,
-   * spec 027). Returns `null` if the object doesn't exist. */
-  getObjectStream(key: string): Promise<{ stream: NodeJS.ReadableStream; contentType?: string } | null>;
+   * spec 027). Returns `null` if the object doesn't exist. With `range` (inclusive byte offsets), only
+   * that slice is read and `contentLength` is the slice's length; otherwise it is the whole object's. */
+  getObjectStream(key: string, range?: { start: number; end: number }): Promise<{ stream: NodeJS.ReadableStream; contentType?: string; contentLength?: number } | null>;
 }

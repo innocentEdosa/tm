@@ -114,10 +114,10 @@ export class R2StorageClient implements StorageClient {
     await this.client().send(new PutObjectCommand({ Bucket: this.bucket(), Key: key, Body: body, ContentType: contentType }));
   }
 
-  async getObjectStream(key: string): Promise<{ stream: NodeJS.ReadableStream; contentType?: string } | null> {
+  async getObjectStream(key: string, range?: { start: number; end: number }): Promise<{ stream: NodeJS.ReadableStream; contentType?: string; contentLength?: number } | null> {
     try {
-      const result = await this.client().send(new GetObjectCommand({ Bucket: this.bucket(), Key: key }));
-      return { stream: result.Body as NodeJS.ReadableStream, contentType: result.ContentType };
+      const result = await this.client().send(new GetObjectCommand({ Bucket: this.bucket(), Key: key, ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}) }));
+      return { stream: result.Body as NodeJS.ReadableStream, contentType: result.ContentType, contentLength: result.ContentLength };
     } catch (err) {
       const name = (err as { name?: string })?.name;
       if (name === "NotFound" || name === "NoSuchKey") {

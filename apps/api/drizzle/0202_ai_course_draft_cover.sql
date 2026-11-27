@@ -1,0 +1,1 @@
+ALTER TABLE "ai_course_drafts" ADD COLUMN "cover" jsonb;

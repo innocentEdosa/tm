@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Pill-style choice primitives for the AI course wizard (`ai-course-wizard-modal.tsx`). Visually
+ * Pill-style choice primitives for the AI course wizard (`create/ai/ai-questionnaire-client.tsx`). Visually
  * copied from `packages/form-builder/src/fields/RadioField.tsx` and `MultiSelectField.tsx` (same
  * classes: `border-cta/40 bg-cta/5` selected / `border-border bg-white hover:bg-slate-50`
  * unselected) but with a plain `options: string[]` API instead of the Form Builder's

@@ -1,11 +1,36 @@
 "use client";
 
 import { forwardRef, useImperativeHandle, useMemo, useState, type ComponentType, type CSSProperties, type FormEvent } from "react";
-import { Button } from "@tm/ui";
+import { Button, AiFieldAssist, type AiFieldAssistMode } from "@tm/ui";
 import type { EffectiveForm, FormField, FormSection } from "../../types/form";
 import { FIELD_TYPE_COMPONENTS, type FieldRendererProps } from "../../fields";
 import { validateFieldValue } from "./validate-field";
 import { resolveFormIcon } from "../../icons";
+
+/** Platform-Wide AI-Assisted Form Inputs — only `text`/`textarea` are safe to populate from a
+ * free-text AI suggestion (spec: "do not blindly populate dropdowns, checkboxes, file uploads,
+ * dates..."); every other field type never shows the AI button regardless of configuration. */
+const AI_ASSIST_FIELD_TYPES = new Set(["text", "textarea"]);
+
+export interface FormRendererAiAssist {
+  /** Performs the actual generation request and resolves to the suggestion text (or rejects with
+   * an `Error`) — see `AiFieldAssist`'s own `generate` prop (`@tm/ui`) for the full contract this
+   * mirrors. `context` is every other field's current value in this form, already assembled by
+   * `FieldGrid` from its own `values` prop; the caller's backend request still re-derives which of
+   * these are actually allowed as context from the field's own `validation.ai.contextFields`
+   * (server-side, never trusted from the client alone — see `apps/api`'s `field-assist-routes.ts`). */
+  generate: (field: FormField, mode: AiFieldAssistMode, context: Record<string, unknown>) => Promise<string>;
+}
+
+/** A field is AI-eligible only when: its type supports free-text population, the form-level switch
+ * is on (the consumer only ever passes `aiAssist` when `EffectiveForm.aiEnabled` is true — see
+ * `FormRendererProps.aiAssist`'s own doc comment), and the field itself hasn't been explicitly
+ * opted out (`validation.ai.enabled === false` always wins, regardless of the form-level switch —
+ * this feature's own required inheritance rule). */
+function isAiEligible(field: FormField): boolean {
+  if (!AI_ASSIST_FIELD_TYPES.has(field.fieldType)) return false;
+  return field.validation?.ai?.enabled !== false;
+}
 
 export interface FormRendererProps {
   form: EffectiveForm | null;
@@ -32,6 +57,12 @@ export interface FormRendererProps {
    * intentionally skips required-field validation, alongside "Submit", which doesn't). Such a
    * consumer supplies its own footer and drives submission via the `ref` handle instead. */
   hideActions?: boolean;
+  /** Platform-Wide AI-Assisted Form Inputs — omit entirely to keep this form's AI assistance off
+   * for every field, regardless of any individual field's own `validation.ai.enabled` (this is the
+   * form-level master switch's enforcement point: a consuming page only passes this when
+   * `form.aiEnabled` is true). When present, each eligible, non-opted-out field (`isAiEligible`
+   * above) renders its own AI button via `@tm/ui`'s `AiFieldAssist`. */
+  aiAssist?: FormRendererAiAssist;
 }
 
 export interface FormRendererHandle {
@@ -78,6 +109,7 @@ function FieldGrid({
   readOnly,
   fieldRenderers,
   subdomain,
+  aiAssist,
 }: {
   fields: FormField[];
   values: Record<string, unknown>;
@@ -86,6 +118,7 @@ function FieldGrid({
   readOnly: boolean;
   fieldRenderers: Record<string, ComponentType<FieldRendererProps>>;
   subdomain?: string;
+  aiAssist?: FormRendererAiAssist;
 }) {
   return (
     <div className="field-grid grid grid-cols-12 gap-6">
@@ -116,17 +149,50 @@ function FieldGrid({
             </div>
           );
         }
+        const isOverride = !!fieldRenderers[field.fieldKey];
         const Component = fieldRenderers[field.fieldKey] ?? FIELD_TYPE_COMPONENTS[field.fieldType];
+        const value = values[field.fieldKey];
+        const rendered = (
+          <Component
+            field={field}
+            value={value}
+            onChange={(next) => onChange(field.fieldKey, next)}
+            error={errors[field.fieldKey]}
+            readOnly={readOnly}
+            subdomain={subdomain}
+          />
+        );
+        // An override (a consumer's own bespoke control, e.g. a person-picker) opts out of the
+        // generic AI affordance entirely — it isn't necessarily a plain text value AI could even
+        // populate, and the consumer that registered it owns its own UI decisions.
+        const showAi = !!aiAssist && !readOnly && !isOverride && isAiEligible(field);
         return (
           <div key={field.id} className="field-grid-item min-w-0" style={style}>
-            <Component
-              field={field}
-              value={values[field.fieldKey]}
-              onChange={(value) => onChange(field.fieldKey, value)}
-              error={errors[field.fieldKey]}
-              readOnly={readOnly}
-              subdomain={subdomain}
-            />
+            {showAi ? (
+              // `AiFieldAssist` is a plain inline trigger (no wrapping) — positioned here, at the
+              // bottom-right corner, inside the rendered field's own box (mirrors a `prefixIcon`'s
+              // treatment, just the opposite corner and not vertically centered, since the field's
+              // own label sits at the top and a wrapped field can be any height). Anchored to a
+              // fixed corner rather than vertically centered so it stays put regardless of how tall
+              // the field renders (a `textarea`, for instance).
+              <div className="relative">
+                {rendered}
+                <span className="absolute right-2 bottom-2 z-10">
+                  <AiFieldAssist
+                    label={field.label}
+                    hasValue={typeof value === "string" && value.trim().length > 0}
+                    onApply={(suggestion) => onChange(field.fieldKey, suggestion)}
+                    generate={(mode) => {
+                      const context = { ...values };
+                      delete context[field.fieldKey];
+                      return aiAssist!.generate(field, mode, context);
+                    }}
+                  />
+                </span>
+              </div>
+            ) : (
+              rendered
+            )}
           </div>
         );
       })}
@@ -142,6 +208,7 @@ function SectionBlock(props: {
   readOnly: boolean;
   fieldRenderers: Record<string, ComponentType<FieldRendererProps>>;
   subdomain?: string;
+  aiAssist?: FormRendererAiAssist;
 }) {
   const { section } = props;
   if (section.fields.length === 0) return null;
@@ -175,7 +242,7 @@ function SectionBlock(props: {
  * through this exact component. No consuming page implements its own field-type switch.
  */
 export const FormRenderer = forwardRef<FormRendererHandle, FormRendererProps>(function FormRenderer(
-  { form, values, onChange, onSubmit, errors: serverErrors, isSubmitting, readOnly, fieldRenderers = {}, submitLabel, hideActions, subdomain },
+  { form, values, onChange, onSubmit, errors: serverErrors, isSubmitting, readOnly, fieldRenderers = {}, submitLabel, hideActions, subdomain, aiAssist },
   ref,
 ) {
   const [stepIndex, setStepIndex] = useState(0);
@@ -293,6 +360,7 @@ export const FormRenderer = forwardRef<FormRendererHandle, FormRendererProps>(fu
             readOnly={!!readOnly}
             fieldRenderers={fieldRenderers}
             subdomain={subdomain}
+            aiAssist={aiAssist}
           />
         ))}
       </div>

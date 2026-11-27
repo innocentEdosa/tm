@@ -1,34 +1,34 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import QueryProvider from "@/lib/query-provider";
 import { getActiveTheme } from "@/lib/theme-config";
-import "./globals.css";
-
 // Design system lock (2026-07-05, Desktop Shell Visual Language spec) — Inter for body/UI text,
 // Plus Jakarta Sans for headings/display, JetBrains Mono for monospace — per constitution Principle
 // V: this becomes the binding standard for all screens going forward.
-// Named `-loaded` to avoid colliding with the Tailwind `@theme` tokens of the almost-same name
-// (`--font-sans`/`--font-heading`/`--font-mono`, globals.css) — those tokens read `var(--font-*-
-// loaded)` to build the actual font stack. Giving both the same name creates a self-referencing
-// custom property (invalid at compute time), which silently falls back to the browser default sans
-// with no error — confirmed via computed-style inspection in a running browser.
-const inter = Inter({
-  variable: "--font-sans-loaded",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-});
-
-const plusJakartaSans = Plus_Jakarta_Sans({
-  variable: "--font-heading-loaded",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-});
-
-const jetBrainsMono = JetBrains_Mono({
-  variable: "--font-mono-loaded",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-});
+//
+// Self-hosted via `@fontsource/*` (the actual woff2 files, installed like any other dependency)
+// rather than `next/font/google` — that loader fetches font metadata/CSS from fonts.googleapis.com
+// at *build* time, and a network blip or rate-limit reaching Google from the build sandbox crashes
+// the whole build (`next/dist/compiled/@next/font/dist/google`'s regex match against the fetched
+// response returns null and the loader throws `Cannot read properties of null (reading '1')` —
+// confirmed from a real Vercel build failure, not a hypothetical). Self-hosting removes that network
+// dependency from the build entirely; this failure mode becomes impossible regardless of Google
+// Fonts' status. Each weight file is its own import (fontsource ships one file per weight) to match
+// the exact weight set `next/font` was requesting (400/500/600/700 for the two sans fonts, 400/500/
+// 600 for the mono). The resulting `--font-*-loaded` custom properties (globals.css's `:root`) carry
+// the same names `next/font`'s own `variable` option used to generate, so nothing downstream
+// (`--font-sans`/`--font-heading`/`--font-mono` in the `@theme` block) needed to change.
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/inter/700.css";
+import "@fontsource/plus-jakarta-sans/400.css";
+import "@fontsource/plus-jakarta-sans/500.css";
+import "@fontsource/plus-jakarta-sans/600.css";
+import "@fontsource/plus-jakarta-sans/700.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
+import "@fontsource/jetbrains-mono/600.css";
+import "./globals.css";
 
 export const metadata: Metadata = {
   title: "GlacierHCM",
@@ -51,14 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const theme = await getActiveTheme();
 
   return (
-    <html
-      lang="en"
-      data-theme={theme}
-      className={`${inter.variable} ${plusJakartaSans.variable} ${jetBrainsMono.variable}`}
-    >
-      {/* Font variables live on <html>, not <body> — the `@theme` tokens that consume them
-         (--font-sans etc., globals.css) are declared on `:root`, which can only see custom
-         properties set on `:root` itself or an ancestor, never on a descendant like <body>. */}
+    <html lang="en" data-theme={theme}>
       <body className="antialiased">
         <QueryProvider>{children}</QueryProvider>
       </body>

@@ -102,11 +102,12 @@ export class RecordingStorageClient implements StorageClient {
     this.objects.set(key, { sizeBytes: body.length, body, contentType });
   }
 
-  async getObjectStream(key: string): Promise<{ stream: NodeJS.ReadableStream; contentType?: string } | null> {
+  async getObjectStream(key: string, range?: { start: number; end: number }): Promise<{ stream: NodeJS.ReadableStream; contentType?: string; contentLength?: number } | null> {
     const entry = this.objects.get(key);
     if (!entry?.body) {
       return null;
     }
-    return { stream: Readable.from(entry.body), contentType: entry.contentType };
+    const body = range ? entry.body.subarray(range.start, range.end + 1) : entry.body;
+    return { stream: Readable.from(body), contentType: entry.contentType, contentLength: body.length };
   }
 }

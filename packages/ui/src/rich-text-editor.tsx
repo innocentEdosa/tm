@@ -15,7 +15,31 @@ export interface RichTextEditorProps {
   readOnly?: boolean;
   id?: string;
   className?: string;
+  /** "compact" (default) is the tight, form-field look used for short text such as a course description.
+   * "article" is for long-form content that gets read, not just typed — real paragraph spacing, visibly
+   * sized headings, roomier lists and quotes, and a comfortable line height. */
+  variant?: "compact" | "article";
 }
+
+const COMPACT_CONTENT_CLASS =
+  "field-input min-h-[160px] rounded-t-none [&_p]:m-0 [&_ul]:my-0 [&_ol]:my-0 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:italic [&_pre]:rounded [&_pre]:bg-slate-100 [&_pre]:p-2 [&_pre]:text-sm [&_a]:text-cta [&_a]:underline";
+
+/** Typography for the "article" variant. Tailwind's reset strips every default margin, size and list
+ * marker, so each is put back explicitly: paragraphs and blocks get breathing room, headings are sized
+ * and weighted so the structure shows, and the first/last block sit flush against the box padding. */
+const ARTICLE_CONTENT_CLASS = [
+  "field-input min-h-[320px] rounded-t-none px-5! py-4! text-[15px] leading-7 text-primary",
+  "[&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+  "[&_p]:my-0 [&_p+p]:mt-4",
+  "[&_h2]:mt-8 [&_h2]:mb-3 [&_h2]:text-xl [&_h2]:leading-snug [&_h2]:font-bold",
+  "[&_h3]:mt-7 [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:leading-snug [&_h3]:font-semibold",
+  "[&_h4]:mt-5 [&_h4]:mb-2 [&_h4]:font-semibold",
+  "[&_p+ul]:mt-3 [&_p+ol]:mt-3 [&_ul]:my-4 [&_ol]:my-4 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6 [&_li]:my-1.5 [&_li>p]:m-0",
+  "[&_strong]:font-semibold",
+  "[&_blockquote]:my-5 [&_blockquote]:border-l-4 [&_blockquote]:border-cta/40 [&_blockquote]:pl-4 [&_blockquote]:text-secondary [&_blockquote]:italic",
+  "[&_pre]:my-4 [&_pre]:rounded [&_pre]:bg-slate-100 [&_pre]:p-3 [&_pre]:text-sm",
+  "[&_a]:text-cta [&_a]:underline",
+].join(" ");
 
 function ToolbarButton({
   label,
@@ -53,7 +77,7 @@ function ToolbarButton({
  * buttons approach. Image/embed support is intentionally left out — those would need a real
  * upload/storage story (or a data-URL hack), a bigger step than this toolbar pass.
  */
-export function RichTextEditor({ defaultValue = "", onChange, placeholder, readOnly = false, id, className = "" }: RichTextEditorProps) {
+export function RichTextEditor({ defaultValue = "", onChange, placeholder, readOnly = false, id, className = "", variant = "compact" }: RichTextEditorProps) {
   const editor = useEditor({
     extensions: [StarterKit, Placeholder.configure({ placeholder })],
     content: defaultValue,
@@ -63,8 +87,7 @@ export function RichTextEditor({ defaultValue = "", onChange, placeholder, readO
     editorProps: {
       attributes: {
         id: id ?? "",
-        class:
-          "field-input min-h-[160px] rounded-t-none [&_p]:m-0 [&_ul]:my-0 [&_ol]:my-0 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:italic [&_pre]:rounded [&_pre]:bg-slate-100 [&_pre]:p-2 [&_pre]:text-sm [&_a]:text-cta [&_a]:underline",
+        class: variant === "article" ? ARTICLE_CONTENT_CLASS : COMPACT_CONTENT_CLASS,
       },
     },
   });

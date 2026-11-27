@@ -8,6 +8,7 @@ import { scormCmiObjectives, scormCmiInteractions } from "../db/schema/scorm";
 import { users } from "../db/schema/users";
 import { SCORM_LESSON_STATUSES, mapLessonStatusToProgressStatus } from "./lesson-status-mapping";
 import { guessContentType } from "./mime-types";
+import { parseByteRange, type ByteRange } from "./byte-range";
 import * as storage from "../storage/storage";
 import { resolveTenantStorageFolder } from "../storage/tenant-storage-path";
 
@@ -158,12 +159,37 @@ const tenantScormRuntimeRoutes: FastifyPluginAsync = async (fastify) => {
 
       const tenantFolder = await resolveTenantStorageFolder(request.tenantDb, request.user!.tenantId);
       const key = `${tenantFolder}/scorm/${packageId}/${relativePath}`;
-      const object = await storage.getObjectStream(key);
+
+      // A browser plays a video by asking for byte ranges (and for the end of an mp4, where its index
+      // often lives), and its seek bar is built on the same thing — so partial content must be real here,
+      // not just a stream. Only a request that actually carries a Range needs the object's size first.
+      let range: ByteRange | null = null;
+      let totalSize: number | undefined;
+      if (request.headers.range) {
+        const head = await storage.headObject(key);
+        if (!head.exists || head.sizeBytes === undefined) {
+          return reply.code(404).send({ success: false, message: "Not found" });
+        }
+        totalSize = head.sizeBytes;
+        const parsed = parseByteRange(request.headers.range, totalSize);
+        if (parsed === "unsatisfiable") {
+          return reply.code(416).header("Content-Range", `bytes */${totalSize}`).send();
+        }
+        range = parsed;
+      }
+
+      const object = await storage.getObjectStream(key, range ?? undefined);
       if (!object) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 
       reply.header("Content-Type", object.contentType ?? guessContentType(relativePath));
+      reply.header("Accept-Ranges", "bytes");
+      if (range && totalSize !== undefined) {
+        reply.code(206).header("Content-Range", `bytes ${range.start}-${range.end}/${totalSize}`).header("Content-Length", range.end - range.start + 1);
+      } else if (object.contentLength !== undefined) {
+        reply.header("Content-Length", object.contentLength);
+      }
       return reply.send(object.stream);
     },
   );

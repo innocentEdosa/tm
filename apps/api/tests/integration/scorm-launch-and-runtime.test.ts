@@ -132,6 +132,57 @@ describe("scorm launch and runtime (spec US2/US3, FR-005..FR-011)", () => {
     }
   });
 
+  it("serves package files with a length and real partial-content support, so a browser can play and seek video", async () => {
+    const tenantId = randomUUID();
+    await seedTenant(tenantId);
+    const userId = randomUUID();
+    await seedUser(tenantId, userId);
+    await seedUserWithRole(tenantId, userId, ["course.manage"]);
+
+    const server = await buildTestServer();
+    try {
+      const headers = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
+      const course = await createCourse(server, headers);
+      const module = await createModule(server, headers, course.id);
+      const item = await createScormContentItem(server, headers, module.id);
+      const { packageId } = await importPackage(server, headers, item.id, recording);
+      const url = `/tenant/scorm/packages/${packageId}/files/sco1/index.html`;
+
+      const whole = await server.inject({ method: "GET", url, headers });
+      expect(whole.statusCode).toBe(200);
+      const total = whole.rawPayload.length;
+      expect(whole.headers["accept-ranges"]).toBe("bytes");
+      expect(Number(whole.headers["content-length"])).toBe(total);
+
+      // The first thing a browser asks for when it starts a video.
+      const head = await server.inject({ method: "GET", url, headers: { ...headers, range: "bytes=0-9" } });
+      expect(head.statusCode).toBe(206);
+      expect(head.headers["content-range"]).toBe(`bytes 0-9/${total}`);
+      expect(Number(head.headers["content-length"])).toBe(10);
+      expect(head.rawPayload.equals(whole.rawPayload.subarray(0, 10))).toBe(true);
+
+      // How it reads the end of the file (an mp4's index is often there), and an open-ended seek.
+      const tail = await server.inject({ method: "GET", url, headers: { ...headers, range: "bytes=-7" } });
+      expect(tail.statusCode).toBe(206);
+      expect(tail.rawPayload.equals(whole.rawPayload.subarray(total - 7))).toBe(true);
+      const openEnded = await server.inject({ method: "GET", url, headers: { ...headers, range: "bytes=5-" } });
+      expect(openEnded.statusCode).toBe(206);
+      expect(openEnded.headers["content-range"]).toBe(`bytes 5-${total - 1}/${total}`);
+      expect(openEnded.rawPayload.equals(whole.rawPayload.subarray(5))).toBe(true);
+
+      // A start beyond the file is refused, with the real size so the client can recover.
+      const beyond = await server.inject({ method: "GET", url, headers: { ...headers, range: `bytes=${total + 100}-` } });
+      expect(beyond.statusCode).toBe(416);
+      expect(beyond.headers["content-range"]).toBe(`bytes */${total}`);
+
+      // A Range for a file that doesn't exist is a plain 404, never a 206/416.
+      const missing = await server.inject({ method: "GET", url: `/tenant/scorm/packages/${packageId}/files/nope.mp4`, headers: { ...headers, range: "bytes=0-9" } });
+      expect(missing.statusCode).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("returns 404 for a nonexistent relative path", async () => {
     const tenantId = randomUUID();
     await seedTenant(tenantId);

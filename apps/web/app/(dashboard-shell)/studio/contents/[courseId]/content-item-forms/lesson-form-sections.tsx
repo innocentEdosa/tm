@@ -44,6 +44,7 @@ export function LessonDetailsSection({
   titleError,
   description,
   onDescriptionChange,
+  descriptionPlaceholder,
 }: {
   title: string;
   onTitleChange: (value: string) => void;
@@ -51,6 +52,8 @@ export function LessonDetailsSection({
   titleError?: string;
   description: string;
   onDescriptionChange: (value: string) => void;
+  /** Optional hint inside the empty description box — used by the AI course draft's lesson form. */
+  descriptionPlaceholder?: string;
 }) {
   return (
     <>
@@ -61,7 +64,7 @@ export function LessonDetailsSection({
           <label className="field-label" htmlFor="lesson-description">
             Description
           </label>
-          <textarea id="lesson-description" className="field-input" rows={3} value={description} onChange={(e) => onDescriptionChange(e.target.value)} />
+          <textarea id="lesson-description" className="field-input" rows={3} placeholder={descriptionPlaceholder} value={description} onChange={(e) => onDescriptionChange(e.target.value)} />
         </div>
       </div>
     </>

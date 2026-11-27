@@ -53,8 +53,11 @@ import aiRoutes from "./ai/routes";
 import courseGenerationRoutes from "./ai/course-generation-routes";
 import assessmentGenerationRoutes from "./ai/assessment-generation-routes";
 import videoGenerationRoutes from "./ai/video-generation-routes";
+import courseDraftRoutes from "./ai/course-draft/routes";
+import fieldAssistRoutes from "./ai/field-assist-routes";
 import themeRoutes from "./platform-settings/theme-routes";
 import tenantNotificationRoutes from "./notifications/tenant-notification-routes";
+import demoRequestRoutes from "./demo-requests/demo-request-routes";
 
 export interface BuildServerOptions {
   /**
@@ -164,8 +167,11 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   await server.register(courseGenerationRoutes);
   await server.register(assessmentGenerationRoutes);
   await server.register(videoGenerationRoutes);
+  await server.register(courseDraftRoutes);
+  await server.register(fieldAssistRoutes);
   await server.register(themeRoutes);
   await server.register(tenantNotificationRoutes);
+  await server.register(demoRequestRoutes);
 
   server.get("/health", async () => ({
     status: "ok",

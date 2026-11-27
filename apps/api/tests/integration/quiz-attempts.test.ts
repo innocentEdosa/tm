@@ -49,6 +49,8 @@ async function createQuiz(
   });
   const item = create.json().data as { id: string };
   if (opts.publish) {
+    // Learners only reach a quiz whose module is published too (an unpublished module hides everything in it).
+    await server.inject({ method: "PATCH", url: `/tenant/modules/${moduleId}`, headers, payload: { status: "published" } });
     await server.inject({ method: "PATCH", url: `/tenant/content-items/${item.id}`, headers, payload: { status: "published" } });
   }
   return { create, item };

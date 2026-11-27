@@ -71,6 +71,8 @@ interface ExpandedField {
     optionIcons?: Record<string, string>;
     icons?: { prefix?: string | null; suffix?: string | null };
     appearance?: { accentColor?: string };
+    /** Platform-Wide AI-Assisted Form Inputs — per-field config, `text`/`textarea` only. */
+    ai?: { enabled?: boolean; instructions?: string; contextFields?: string[] };
   } | null;
   isRequired: boolean;
   displayOrder: number;
@@ -104,6 +106,11 @@ interface FormCta {
   label?: string;
   align?: "left" | "center" | "right" | "full";
 }
+interface FormLayoutConfig {
+  cta?: FormCta;
+  /** Platform-Wide AI-Assisted Form Inputs — form-level master switch. */
+  ai?: { enabled?: boolean };
+}
 interface ExpandedVersion {
   id: string;
   versionNumber: number;
@@ -111,7 +118,7 @@ interface ExpandedVersion {
   publishedAt: string | null;
   steps: ExpandedStep[];
   sections: ExpandedSection[];
-  layoutConfig: { cta?: FormCta } | null;
+  layoutConfig: FormLayoutConfig | null;
 }
 
 /** Adapts the authoring `ExpandedVersion` shape into the `EffectiveForm` shape `<FormPreview>`
@@ -151,7 +158,14 @@ function toPreviewForm(version: ExpandedVersion | null, allowMultipleResponses: 
           sections: [...(index === 0 ? version.sections.map(toSection) : []), ...step.sections.map(toSection)],
         }))
       : [{ key: "default", title: "", description: null, isOptional: false, sections: version.sections.map(toSection) }];
-  return { formKey: "", formVersionId: version.id, steps, cta: version.layoutConfig?.cta ?? null, allowMultipleResponses };
+  return {
+    formKey: "",
+    formVersionId: version.id,
+    steps,
+    cta: version.layoutConfig?.cta ?? null,
+    allowMultipleResponses,
+    aiEnabled: version.layoutConfig?.ai?.enabled === true,
+  };
 }
 
 /** Flattens `version.sections` (no step) and every step's own sections into one list, in the
@@ -190,6 +204,16 @@ interface FieldFormState {
    * never a free-form hex — that's `accentColor` above's own job. */
   optionIcons: Record<string, string>;
   optionColors: Record<string, string>;
+  /** Platform-Wide AI-Assisted Form Inputs — `text`/`textarea` only (`AI_APPLICABLE_FIELD_TYPES`).
+   * Defaults to `true` for a brand-new field: an absent `validation.ai.enabled` is treated as
+   * enabled everywhere else in this feature (an explicit `false` is the only way to opt out), so a
+   * freshly-created field should start reflecting that same default rather than looking disabled
+   * until someone flips it on. */
+  aiEnabled: boolean;
+  aiInstructions: string;
+  /** Other field keys to send as AI context for this field — empty means "let the backend infer
+   * every other field with a value" (`field-assist-routes.ts`'s own default). */
+  aiContextFields: string[];
 }
 const EMPTY_FIELD_FORM: FieldFormState = {
   label: "",
@@ -208,7 +232,14 @@ const EMPTY_FIELD_FORM: FieldFormState = {
   accentColor: "",
   optionIcons: {},
   optionColors: {},
+  aiEnabled: true,
+  aiInstructions: "",
+  aiContextFields: [],
 };
+
+/** `text`/`textarea` — the only field types a free-text AI suggestion can safely populate (spec:
+ * "do not blindly populate dropdowns, checkboxes, file uploads, dates..."). */
+const AI_APPLICABLE_FIELD_TYPES = new Set(["text", "textarea"]);
 
 /** `multiselect`/`radio` — the two field types with a per-option pill/chip a per-option icon and
  * color can decorate. `select` (a native dropdown with no per-option visual surface) and
@@ -242,7 +273,8 @@ function buildFieldValidationPayload(fieldForm: FieldFormState, existingValidati
   const supportsColor = COLOR_APPLICABLE_FIELD_TYPES.has(fieldForm.fieldType);
   const supportsIcons = supportsIconSlots(fieldForm.fieldType);
   const supportsOptionIcons = OPTION_ICON_FIELD_TYPES.has(fieldForm.fieldType);
-  if (!isChoiceType && !supportsColor && !supportsIcons && !supportsOptionIcons) {
+  const supportsAi = AI_APPLICABLE_FIELD_TYPES.has(fieldForm.fieldType);
+  if (!isChoiceType && !supportsColor && !supportsIcons && !supportsOptionIcons && !supportsAi) {
     return existingValidation ?? null;
   }
 
@@ -272,6 +304,18 @@ function buildFieldValidationPayload(fieldForm: FieldFormState, existingValidati
     const optionColors = pruneToOptions(fieldForm.optionColors, fieldForm.options);
     if (optionColors) merged[colorKey] = optionColors;
     else delete merged[colorKey];
+  }
+  if (supportsAi) {
+    // `enabled: false` is the only state worth persisting explicitly — omitting the key entirely
+    // when `true` keeps a never-configured field's `validation` free of a redundant `{ai:{enabled:
+    // true}}` and matches this feature's own "absent means enabled" inheritance rule, so a field
+    // created before this UI existed is indistinguishable from one an admin left at the default.
+    const ai: Record<string, unknown> = {};
+    if (!fieldForm.aiEnabled) ai.enabled = false;
+    if (fieldForm.aiInstructions.trim()) ai.instructions = fieldForm.aiInstructions.trim();
+    if (fieldForm.aiContextFields.length > 0) ai.contextFields = fieldForm.aiContextFields;
+    if (Object.keys(ai).length > 0) merged.ai = ai;
+    else delete merged.ai;
   }
   return Object.keys(merged).length > 0 ? merged : null;
 }
@@ -517,6 +561,9 @@ export function FormBuilderClient({ formId }: { formId: string }) {
       accentColor: field.validation?.appearance?.accentColor ?? "",
       optionIcons: field.validation?.optionIcons ?? {},
       optionColors: (field.fieldType === "radio" ? field.validation?.optionColors : field.validation?.optionIconColors) ?? {},
+      aiEnabled: field.validation?.ai?.enabled !== false,
+      aiInstructions: field.validation?.ai?.instructions ?? "",
+      aiContextFields: field.validation?.ai?.contextFields ?? [],
     });
     setFieldError(null);
     setFieldDrawerOpen(true);
@@ -526,7 +573,7 @@ export function FormBuilderClient({ formId }: { formId: string }) {
    * structure (contracts/form-builder-api.md — the endpoint is a full replace, not incremental),
    * so every mutation function below starts from `currentStructurePayload`/`currentFieldsPayload`
    * and layers exactly one change on top. */
-  async function patchDraftStructure(body: { steps: unknown[]; sections: unknown[]; fields: unknown[]; layoutConfig?: { cta?: FormCta } | null }) {
+  async function patchDraftStructure(body: { steps: unknown[]; sections: unknown[]; fields: unknown[]; layoutConfig?: FormLayoutConfig | null }) {
     const res = await fetch(`${API_BASE}/platform/forms/${formId}/versions/${version!.id}`, {
       method: "PATCH",
       credentials: "include",
@@ -896,6 +943,24 @@ export function FormBuilderClient({ formId }: { formId: string }) {
     onError: (err: Error) => setStructureError(err.message),
   });
 
+  // Platform-Wide AI-Assisted Form Inputs — the form-level master switch. Saved immediately on
+  // toggle (no separate "Save" step, unlike the CTA editor above) since it's a single boolean with
+  // no sub-fields to compose first. `layoutConfig` is a full replace server-side
+  // (`version-helpers.ts`'s `replaceDraftStructure`), so this always re-sends the version's
+  // current `cta` alongside the new `ai.enabled` rather than clobbering it.
+  const aiEnabledMutation = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      if (!version) return;
+      await patchDraftStructure({
+        ...currentStructurePayload(version),
+        fields: currentFieldsPayload(version),
+        layoutConfig: { cta: version.layoutConfig?.cta, ai: { enabled } },
+      });
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["platform-form-version", version?.id] }),
+    onError: (err: Error) => setStructureError(err.message),
+  });
+
   const showOptions = fieldForm.fieldType === "select" || fieldForm.fieldType === "multiselect" || fieldForm.fieldType === "radio";
   const previewForm = toPreviewForm(version, detail?.allowMultipleResponses ?? false);
 
@@ -1089,6 +1154,18 @@ export function FormBuilderClient({ formId }: { formId: string }) {
                       Edit CTA Button
                     </Button>
                   )}
+                </div>
+              )}
+
+              {isViewingDraft && (
+                <div className="rounded-lg border border-border px-4">
+                  <Toggle
+                    label="AI assistance for this form"
+                    description="When off, no field in this form offers AI suggestions, regardless of any individual field's own setting."
+                    checked={version.layoutConfig?.ai?.enabled === true}
+                    disabled={aiEnabledMutation.isPending}
+                    onChange={(checked) => aiEnabledMutation.mutate(checked)}
+                  />
                 </div>
               )}
 
@@ -1406,6 +1483,57 @@ export function FormBuilderClient({ formId }: { formId: string }) {
               onChange={(e) => setFieldForm((f) => ({ ...f, colSpan: Number(e.target.value) || 12 }))}
             />
           </div>
+            {AI_APPLICABLE_FIELD_TYPES.has(fieldForm.fieldType) && (
+              <div className="rounded-lg border border-border p-4">
+                <Toggle
+                  label="AI assistance"
+                  description="Let respondents generate a suggestion for this field with AI."
+                  checked={fieldForm.aiEnabled}
+                  onChange={(checked) => setFieldForm((f) => ({ ...f, aiEnabled: checked }))}
+                />
+                {fieldForm.aiEnabled && (
+                  <div className="mt-3 flex flex-col gap-3">
+                    <Input
+                      label="Custom AI instructions (optional)"
+                      placeholder="e.g. Keep it under two sentences and avoid jargon"
+                      value={fieldForm.aiInstructions}
+                      onChange={(e) => setFieldForm((f) => ({ ...f, aiInstructions: e.target.value }))}
+                    />
+                    {flatSections.flatMap((s) => s.fields).filter((f) => !f.isSystem && f.fieldKey !== fieldForm.fieldKey).length > 0 && (
+                      <div>
+                        <p className="field-label">Context fields (optional)</p>
+                        <p className="field-hint mt-0">Leave none selected to let the AI use every other filled-in field automatically.</p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {flatSections
+                            .flatMap((s) => s.fields)
+                            .filter((f) => !f.isSystem && f.fieldKey !== fieldForm.fieldKey)
+                            .map((f) => {
+                              const checked = fieldForm.aiContextFields.includes(f.fieldKey);
+                              return (
+                                <button
+                                  key={f.fieldKey}
+                                  type="button"
+                                  onClick={() =>
+                                    setFieldForm((prev) => ({
+                                      ...prev,
+                                      aiContextFields: checked ? prev.aiContextFields.filter((k) => k !== f.fieldKey) : [...prev.aiContextFields, f.fieldKey],
+                                    }))
+                                  }
+                                  className={`cursor-pointer rounded-full border px-3 py-1 text-sm transition ${
+                                    checked ? "border-cta bg-cta/10 text-cta" : "border-border text-secondary hover:bg-slate-50"
+                                  }`}
+                                >
+                                  {f.label}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <Toggle label="Required" checked={fieldForm.isRequired} onChange={(checked) => setFieldForm((f) => ({ ...f, isRequired: checked }))} />
             <Button type="submit" isLoading={saveFieldMutation.isPending} className="w-full">
               {editingFieldKey ? "Save changes" : "Add field"}

@@ -1,8 +1,9 @@
+import type { DraftBrief } from "@/lib/ai-course-drafts";
+
 /**
- * Structured answers collected by the "AI-Assisted Generation" wizard (`ai-course-wizard-modal.tsx`).
- * The backend (`apps/api/src/ai/course-generation-routes.ts`) only accepts a free-text `prompt` today
- * — these answers are flattened into one via `buildPromptFromAnswers` (`ai-course-wizard-prompt.ts`)
- * until a follow-up backend task accepts this structure directly.
+ * Structured answers collected by the AI course questionnaire (`create/ai/ai-questionnaire-client.tsx`).
+ * They are sent to the API as a structured brief (`buildBriefFromAnswers`), not flattened into a
+ * prompt, so every option below has a real effect on what gets generated.
  */
 
 export const DURATION_OPTIONS = ["5 – 15 minutes", "15 – 30 minutes", "30 – 60 minutes", "1 – 2 hours", "2+ hours"] as const;
@@ -13,20 +14,15 @@ export const FORMAT_OPTIONS = [
   "Video-based course",
   "Interactive course",
   "Scenario-based course",
-  "Blended",
 ] as const;
 
 export const ASSESSMENT_OPTIONS = ["No", "Knowledge checks after modules", "Final assessment"] as const;
 
-export const QUESTION_TYPE_OPTIONS = ["Multiple choice", "True/False", "Fill in the blank", "Scenario-based questions"] as const;
+export const QUESTION_TYPE_OPTIONS = ["Multiple choice", "True/False", "Scenario-based questions"] as const;
 
-export const QUESTION_COUNT_PRESETS = ["1 - 3", "4 - 7", "Custom"] as const;
+export const QUESTION_COUNT_PRESETS = ["3", "5", "10", "Custom"] as const;
 
 export const ATTEMPTS_PRESETS = ["Unlimited", "Custom"] as const;
-
-export const FEEDBACK_OPTIONS = ["Feedback after submission", "Feedback only for incorrect answers", "No feedback"] as const;
-
-export const CERTIFICATION_OPTIONS = ["Certificate upon completion", "Certificate only after passing assessment", "No certificate"] as const;
 
 export const AI_CREATIVITY_OPTIONS = ["Restrict AI to only supplied materials", "AI should use storytelling to introduce concepts"] as const;
 
@@ -50,8 +46,6 @@ export interface AiCourseWizardAnswers {
   passingScore: string;
   attemptsPreset: (typeof ATTEMPTS_PRESETS)[number];
   attemptsCustom: string;
-  feedback: (typeof FEEDBACK_OPTIONS)[number];
-  certification: (typeof CERTIFICATION_OPTIONS)[number];
 
   // Step 3 — Advanced Controls
   aiCreativity: string[];
@@ -72,13 +66,11 @@ export function createDefaultAnswers(): AiCourseWizardAnswers {
     format: null,
     assessments: "No",
     questionTypes: [],
-    questionCountPreset: "1 - 3",
+    questionCountPreset: "5",
     questionCountCustom: "",
     passingScore: "",
     attemptsPreset: "Unlimited",
     attemptsCustom: "",
-    feedback: "Feedback after submission",
-    certification: "No certificate",
 
     aiCreativity: [],
     additionalInstructions: "",
@@ -95,7 +87,7 @@ export interface EssentialsFieldErrors {
 }
 
 /** Per-field messages for whichever of Step 1's required fields are still blank — rendered under
- * each individual field (`ai-course-wizard-modal.tsx`), not as one combined banner at the top of
+ * each individual field (`ai-course-wizard-steps.tsx`), not as one combined banner at the top of
  * the step. */
 export function getEssentialsErrors(answers: AiCourseWizardAnswers): EssentialsFieldErrors {
   const errors: EssentialsFieldErrors = {};
@@ -129,4 +121,37 @@ export function experienceDesignComplete(answers: AiCourseWizardAnswers): boolea
  * since an admin can reach step 3 via "Back" navigation after clearing an earlier required field. */
 export function canGenerate(answers: AiCourseWizardAnswers): boolean {
   return essentialsComplete(answers) && experienceDesignComplete(answers);
+}
+
+const QUESTION_TYPE_VALUES: Record<string, "multiple_choice" | "true_false" | "scenario"> = {
+  "Multiple choice": "multiple_choice",
+  "True/False": "true_false",
+  "Scenario-based questions": "scenario",
+};
+
+/** The questionnaire's answers as the API's brief — assessment pills become real quiz settings. */
+export function buildBriefFromAnswers(answers: AiCourseWizardAnswers): DraftBrief {
+  const mode = answers.assessments === "No" ? "none" : answers.assessments === "Final assessment" ? "final" : "module";
+  const count = Number(answers.questionCountPreset === "Custom" ? answers.questionCountCustom : answers.questionCountPreset);
+  const passing = answers.passingScore.trim() === "" ? undefined : Number(answers.passingScore);
+  const attempts = answers.attemptsPreset === "Custom" && answers.attemptsCustom.trim() !== "" ? Number(answers.attemptsCustom) : undefined;
+  const types = answers.questionTypes.map((t) => QUESTION_TYPE_VALUES[t]).filter((t): t is "multiple_choice" | "true_false" | "scenario" => Boolean(t));
+  return {
+    topic: answers.topic.trim(),
+    audience: answers.audience.trim(),
+    objectives: answers.objectives.trim(),
+    duration: answers.duration ?? DURATION_OPTIONS[0],
+    format: answers.format ?? "Standard e-learning",
+    assessments: {
+      mode,
+      questionTypes: types,
+      questionCount: Number.isFinite(count) && count >= 1 ? Math.min(30, Math.round(count)) : 5,
+      passingScorePercent: passing !== undefined && Number.isFinite(passing) ? Math.min(100, Math.max(0, passing)) : undefined,
+      maxAttempts: attempts !== undefined && Number.isFinite(attempts) && attempts >= 1 ? Math.round(attempts) : undefined,
+    },
+    aiCreativity: answers.aiCreativity,
+    additionalInstructions: answers.additionalInstructions.trim(),
+    tone: answers.tone,
+    contentDensity: answers.contentDensity,
+  };
 }
