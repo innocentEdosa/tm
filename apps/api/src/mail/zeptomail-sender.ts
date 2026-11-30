@@ -23,7 +23,7 @@ export class ZeptoMailSender implements MailSender {
 
   async send(message: MailMessage): Promise<void> {
     const apiUrl = process.env.MAIL_API_URL || DEFAULT_API_URL;
-    const fromName = process.env.MAIL_FROM_NAME || "TM";
+    const fromName = process.env.MAIL_FROM_NAME || "GlacierHCM";
 
     const response = await fetch(apiUrl, {
       method: "POST",

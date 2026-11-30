@@ -31,7 +31,7 @@ export class SmtpMailSender implements MailSender {
     const port = Number(process.env.SMTP_PORT);
     const user = process.env.SMTP_USER!;
     const pass = process.env.SMTP_PASSWORD!;
-    const fromName = process.env.MAIL_FROM_NAME || "TM";
+    const fromName = process.env.MAIL_FROM_NAME || "GlacierHCM";
     // Implicit TLS on 465 is the standard default; every other port (587 STARTTLS, 25, a sandbox
     // relay's own custom port) defaults to plain-then-upgrade, same as most SMTP clients — overridable
     // via SMTP_SECURE for a provider that doesn't follow the convention.

@@ -1,5 +1,5 @@
 /**
- * Shared HTML/text template shell for every transactional email TM sends (research.md §1–§5,
+ * Shared HTML/text template shell for every transactional email GlacierHCM sends (research.md §1–§5,
  * data-model.md, contracts/email-template-builders.md). Nothing outside this file knows the visual
  * design tokens (design-system/tm/MASTER.md, adapted to email-safe HTML in research.md §3) or the
  * table-based/inline-style layout rules email clients require (research.md §4) — `mailer.ts` only
@@ -102,7 +102,7 @@ function renderShell(heading: string, blocks: EmailBlock[], footerNote: string):
           <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;">
             <tr>
               <td style="padding:32px 40px 0 40px;">
-                <span style="font-size:20px;font-weight:700;color:${COLOR_PRIMARY};letter-spacing:-0.02em;font-family:${FONT_STACK};">TM</span>
+                <span style="font-size:20px;font-weight:700;color:${COLOR_PRIMARY};letter-spacing:-0.02em;font-family:${FONT_STACK};">GlacierHCM</span>
               </td>
             </tr>
             <tr>
@@ -140,10 +140,10 @@ export interface TenantCreationEmailInput {
 }
 
 export function buildTenantCreationEmail(input: TenantCreationEmailInput): EmailTemplateResult {
-  const heading = "Welcome to TM";
+  const heading = "Welcome to GlacierHCM";
   const blocks: EmailBlock[] = [
     paragraph(
-      `Your organization, <strong>${escapeHtml(input.tenantName)}</strong>, has been set up on TM. Use the credentials below to sign in for the first time.`,
+      `Your organization, <strong>${escapeHtml(input.tenantName)}</strong>, has been set up on GlacierHCM. Use the credentials below to sign in for the first time.`,
     ),
     factRow("Organization", input.tenantName),
     factRow("Login email", input.loginEmail),
@@ -153,7 +153,7 @@ export function buildTenantCreationEmail(input: TenantCreationEmailInput): Email
   const footerNote = `This one-time password expires in ${input.otpValidityHours} hours. If you weren't expecting this email, you can safely ignore it.`;
   const { html, text } = renderShell(heading, blocks, footerNote);
 
-  return { subject: "Welcome to TM — set up your account", text, html };
+  return { subject: "Welcome to GlacierHCM — set up your account", text, html };
 }
 
 export interface MemberInviteEmailInput {
@@ -167,7 +167,7 @@ export function buildMemberInviteEmail(input: MemberInviteEmailInput): EmailTemp
   const heading = `You're invited to join ${input.tenantName}`;
   const blocks: EmailBlock[] = [
     paragraph(
-      `You've been added as a team member on TM for <strong>${escapeHtml(input.tenantName)}</strong>. Use the credentials below to sign in for the first time.`,
+      `You've been added as a team member on GlacierHCM for <strong>${escapeHtml(input.tenantName)}</strong>. Use the credentials below to sign in for the first time.`,
     ),
     factRow("Organization", input.tenantName),
     factRow("Login email", input.loginEmail),
@@ -177,7 +177,7 @@ export function buildMemberInviteEmail(input: MemberInviteEmailInput): EmailTemp
   const footerNote = `This one-time password expires in ${input.otpValidityHours} hours. If you weren't expecting this email, you can safely ignore it.`;
   const { html, text } = renderShell(heading, blocks, footerNote);
 
-  return { subject: `You've been invited to join ${input.tenantName} on TM`, text, html };
+  return { subject: `You've been invited to join ${input.tenantName} on GlacierHCM`, text, html };
 }
 
 export interface PasswordResetEmailInput {
@@ -189,7 +189,7 @@ export function buildPasswordResetEmail(input: PasswordResetEmailInput): EmailTe
   const heading = "Reset your password";
   const blocks: EmailBlock[] = [
     paragraph(
-      "We received a request to reset the password on your TM account. Click the button below to choose a new password.",
+      "We received a request to reset the password on your GlacierHCM account. Click the button below to choose a new password.",
     ),
     ctaButton(input.resetLink, "Reset password"),
   ];
@@ -197,7 +197,7 @@ export function buildPasswordResetEmail(input: PasswordResetEmailInput): EmailTe
   const footerNote = `This link expires in ${input.linkValidityHours} ${hourWord} and is single-use — it stops working once you've used it. If you didn't request a password reset, you can safely ignore this email — your password will not be changed.`;
   const { html, text } = renderShell(heading, blocks, footerNote);
 
-  return { subject: "Reset your TM password", text, html };
+  return { subject: "Reset your GlacierHCM password", text, html };
 }
 
 export interface CourseUpdateAvailableEmailInput {
