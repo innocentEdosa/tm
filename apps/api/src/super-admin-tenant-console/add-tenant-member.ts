@@ -74,7 +74,7 @@ export async function addTenantMember(
 ): Promise<{ id: string; email: string }> {
   const { tenantId, superAdminId, input } = params;
 
-  const [tenant] = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId));
+  const [tenant] = await db.select({ id: tenants.id, name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
   if (!tenant) {
     throw new TenantNotFoundError(`No tenant with id ${tenantId}`);
   }
@@ -121,7 +121,7 @@ export async function addTenantMember(
   });
 
   try {
-    await sendMemberInviteEmail(createdUser.email, oneTimePassword, tenant.name);
+    await sendMemberInviteEmail(createdUser.email, oneTimePassword, tenant.name, tenant.subdomain);
   } catch (err) {
     // research.md §3 — sendMemberInviteEmail's own sendMail already swallows/logs a send failure
     // and never rejects; this catch is defensive only, mirroring the existing tenant-side route's

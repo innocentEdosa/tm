@@ -73,7 +73,7 @@ describe("SmtpMailSender", () => {
         }),
       );
       expect(sendMail).toHaveBeenCalledWith({
-        from: { address: "no-reply@example.com", name: "TM" },
+        from: { address: "no-reply@example.com", name: "GlacierHCM" },
         to: "a@example.com",
         subject: "s",
         text: "t",

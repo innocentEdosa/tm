@@ -308,10 +308,10 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
         // the same request.tenantDb every other read in this file already uses; `tenants.name` isn't
         // otherwise available at this call site the way it already is in provision-tenant.ts.
         const [tenant] = await request.tenantDb
-          .select({ name: tenants.name })
+          .select({ name: tenants.name, subdomain: tenants.subdomain })
           .from(tenants)
           .where(eq(tenants.id, tenantId));
-        await sendMemberInviteEmail(result.email, result.oneTimePassword, tenant.name);
+        await sendMemberInviteEmail(result.email, result.oneTimePassword, tenant.name, tenant.subdomain);
       } catch (err) {
         request.log.error(err, "Failed to send team-member invite email");
       }
@@ -353,7 +353,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       // Read up front, through the request's own (still-alive) connection — the background job can't
       // use `request.tenantDb` (see its own doc comment), so whatever it needs from this request must
       // be captured before replying.
-      const [tenant] = await request.tenantDb.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId));
+      const [tenant] = await request.tenantDb.select({ name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
 
       const [job] = await request.tenantDb
         .insert(teamImportJobs)
@@ -376,6 +376,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
         tenantId,
         invitedByUserId,
         tenantName: tenant.name,
+        tenantSubdomain: tenant.subdomain,
         rows,
       }).catch((err) => fastify.log.error({ err, jobId: job.id }, "Bulk team import: background job rejected unexpectedly"));
       // The handler already called `reply.send(...)` above, so it must hand the reply back — otherwise

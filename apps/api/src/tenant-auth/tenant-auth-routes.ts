@@ -21,6 +21,10 @@ const RESET_TOKEN_VALIDITY_MS = 60 * 60 * 1000; // 1 hour
 const HANDOFF_TOKEN_VALIDITY_MS = 60 * 1000; // 60 seconds — minted, redirected, and redeemed in one browser round trip
 
 const GENERIC_INVALID_CREDENTIALS = { success: false, message: "Invalid email or password" };
+const OTP_EXPIRED_RESPONSE = {
+  success: false,
+  message: "Your one-time password has expired. Use \"Forgot password\" to set a new one, or ask your administrator to invite you again.",
+};
 const GENERIC_INVALID_HANDOFF = { success: false, message: "This login link is invalid or has expired." };
 
 /** contracts/tenant-auth-api.md. `subdomain` is always a query param, never a body field
@@ -56,6 +60,8 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
           switch (outcome.outcome) {
             case "archived":
               return reply.code(401).send({ success: false, message: "This account has been archived." });
+            case "otp_expired":
+              return reply.code(401).send(OTP_EXPIRED_RESPONSE);
             case "locked":
               return reply.code(429).send({
                 success: false,
@@ -119,6 +125,8 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
           switch (outcome.outcome) {
             case "archived":
               return reply.code(401).send({ success: false, message: "This account has been archived." });
+            case "otp_expired":
+              return reply.code(401).send(OTP_EXPIRED_RESPONSE);
             case "locked":
               return reply.code(429).send({
                 success: false,
@@ -443,9 +451,10 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       const passwordHash = await hashPassword(newPassword);
-      // Forgotten-password reset only — deliberately does NOT touch must_change_password/
-      // otp_expires_at (FR-014), unrelated to the OTP bootstrap mechanism (research.md §5-6).
-      await client.query("UPDATE users SET password_hash = $1 WHERE id = $2", [
+      // Forgotten-password reset: deliberately does NOT touch must_change_password (FR-014), but it
+      // does clear otp_expires_at — the password is no longer a one-time password, so an old, lapsed
+      // OTP expiry must not lock the user out of the password they just chose.
+      await client.query("UPDATE users SET password_hash = $1, otp_expires_at = NULL WHERE id = $2", [
         passwordHash,
         resetToken.user_id,
       ]);

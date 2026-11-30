@@ -107,7 +107,7 @@ describe("buildPasswordResetEmail (spec User Story 3, FR-004)", () => {
     const result = buildPasswordResetEmail(input);
     for (const target of [result.text, result.html]) {
       expect(target).toContain("1 hour");
-      expect(target.toLowerCase()).toContain("single");
+      expect(target.toLowerCase()).toMatch(/single|only be used once/);
       expect(target.toLowerCase()).toMatch(/ignore|didn't request|did not request/);
     }
   });
@@ -115,5 +115,41 @@ describe("buildPasswordResetEmail (spec User Story 3, FR-004)", () => {
   it("pluralizes the expiry word for a validity period other than one hour", () => {
     const result = buildPasswordResetEmail({ ...input, linkValidityHours: 24 });
     expect(result.text).toContain("24 hours");
+  });
+});
+
+describe("credential emails: login link and copy-friendly password", () => {
+  const base = {
+    loginEmail: "newuser@acme.example",
+    tenantName: "Acme Corp",
+    oneTimePassword: "4qDf9SdI0w9H",
+    otpValidityHours: 72,
+    loginUrl: "https://acme.tm.com/login",
+  };
+
+  it.each([
+    ["welcome", buildTenantCreationEmail],
+    ["invite", buildMemberInviteEmail],
+  ])("%s email links to the tenant login page in html and text", (_name, build) => {
+    const result = build(base);
+    expect(result.html).toMatch(/<a href="https:\/\/acme\.tm\.com\/login"/);
+    expect(result.text).toContain("https://acme.tm.com/login");
+  });
+
+  it.each([
+    ["welcome", buildTenantCreationEmail],
+    ["invite", buildMemberInviteEmail],
+  ])("%s email omits the sign-in button when no login URL is given", (_name, build) => {
+    const result = build({ ...base, loginUrl: undefined });
+    expect(result.html).not.toContain("/login");
+  });
+
+  it("renders the password as one unbroken, whole-selectable run with no letter-spacing or inserted characters", () => {
+    const { html, text } = buildMemberInviteEmail(base);
+    expect(html).toContain(">4qDf9SdI0w9H</span>");
+    expect(html).toMatch(/user-select:all/);
+    const pwSpan = html.match(/<span[^>]*user-select:all[^>]*>/)![0];
+    expect(pwSpan).not.toContain("letter-spacing");
+    expect(text).toMatch(/^4qDf9SdI0w9H$/m);
   });
 });

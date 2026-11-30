@@ -192,7 +192,7 @@ const superAdminTenantConsoleRoutes: FastifyPluginAsync = async (fastify) => {
           .send({ success: false, message: `A single import supports up to ${BULK_IMPORT_MAX_ROWS} rows. Split this file and try again.` });
       }
 
-      let job: { jobId: string; tenantName: string };
+      let job: { jobId: string; tenantName: string; tenantSubdomain: string };
       try {
         job = await createTenantBulkImportJob(request.superAdminDb!, {
           tenantId: request.params.id,
@@ -219,6 +219,7 @@ const superAdminTenantConsoleRoutes: FastifyPluginAsync = async (fastify) => {
         tenantId: request.params.id,
         invitedByUserId: null,
         tenantName: job.tenantName,
+        tenantSubdomain: job.tenantSubdomain,
         rows,
       }).catch((err) => fastify.log.error({ err, jobId: job.jobId }, "Super Admin bulk team import: background job rejected unexpectedly"));
       // The handler already called `reply.send(...)` above, so it must hand the reply back — otherwise

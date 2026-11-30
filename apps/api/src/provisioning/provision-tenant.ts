@@ -185,6 +185,7 @@ export async function provisionTenant(
       email: createdAdmin.email,
       otp: oneTimePassword,
       tenantName: createdTenant.name,
+      tenantSubdomain: createdTenant.subdomain,
     });
 
     return {
@@ -210,9 +211,10 @@ async function sendProvisioningOneTimePasswordEmail(target: {
   email: string;
   otp: string;
   tenantName: string;
+  tenantSubdomain: string;
 }): Promise<void> {
   try {
-    await sendTenantCreationEmail(target.email, target.otp, target.tenantName);
+    await sendTenantCreationEmail(target.email, target.otp, target.tenantName, target.tenantSubdomain);
   } catch (err) {
     console.error(`Failed to send provisioning one-time-password email to ${target.email}:`, err);
   }

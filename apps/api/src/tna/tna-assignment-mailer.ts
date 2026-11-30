@@ -4,6 +4,9 @@ import { trySendMail } from "../mail/send-mail";
 import { users } from "../db/schema/users";
 import { tenants } from "../db/schema/tenants";
 import type { Db } from "../db/client";
+import { buildTenantUrl } from "../mail/tenant-url";
+
+export { buildTenantUrl };
 
 /**
  * Training Needs Analysis assignment emails, in two deliberate steps:
@@ -26,13 +29,6 @@ export interface PreparedTnaEmail {
 /** What an email says; defaults to the original invitation. */
 export type TnaEmailKind = { type: "assignment" } | { type: "revision"; note: string } | { type: "reminder"; kind: "due_soon" | "due_today" };
 
-/** Public base URL for links sent in email. `https` in production, `http` for local development;
- * `PUBLIC_URL_PROTOCOL` overrides either. */
-export function buildTenantUrl(subdomain: string, pathAndQuery: string): string {
-  const protocol = process.env.PUBLIC_URL_PROTOCOL ?? (process.env.NODE_ENV === "production" ? "https" : "http");
-  const rootDomain = process.env.ROOT_DOMAIN ?? "tm.com";
-  return `${protocol}://${subdomain}.${rootDomain}${pathAndQuery}`;
-}
 
 export async function prepareTnaAssignmentEmails(
   tenantDb: Db,

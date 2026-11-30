@@ -9,6 +9,7 @@ interface AuthenticatedUserRow {
   email: string;
   password_hash: string | null;
   must_change_password: boolean;
+  otp_expires_at: Date | null;
   failed_login_count: number;
   locked_until: Date | null;
   archived_at: Date | null;
@@ -18,6 +19,8 @@ export type CredentialOutcome =
   | { outcome: "invalid" }
   | { outcome: "archived" }
   | { outcome: "locked"; minutesRemaining: number }
+  /** The password is correct but it is an unused one-time password past its `otp_expires_at`. */
+  | { outcome: "otp_expired" }
   | { outcome: "success"; account: { id: string; email: string; mustChangePassword: boolean } };
 
 /**
@@ -35,7 +38,7 @@ export async function verifyTenantCredentials(
   password: string,
 ): Promise<CredentialOutcome> {
   const result = await client.query<AuthenticatedUserRow>(
-    `SELECT id, email, password_hash, must_change_password, failed_login_count, locked_until, archived_at
+    `SELECT id, email, password_hash, must_change_password, otp_expires_at, failed_login_count, locked_until, archived_at
      FROM users WHERE tenant_id = $1 AND email = $2`,
     [tenantId, email],
   );
@@ -70,6 +73,15 @@ export async function verifyTenantCredentials(
       account.id,
     ]);
     return { outcome: "invalid" };
+  }
+
+  // A still-unused one-time password (the account is still waiting for its first password change) is
+  // only good until `otp_expires_at` — the "expires in 72 hours" the invite/welcome email promises.
+  // Checked only after the password itself verified, so a wrong guess never learns anything about
+  // expiry. Accounts with no stored expiry (NULL) never expire here, and every path that replaces the
+  // password with a permanent one clears the column (see the password-reset paths).
+  if (account.must_change_password && account.otp_expires_at && account.otp_expires_at <= new Date()) {
+    return { outcome: "otp_expired" };
   }
 
   await client.query(`UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = $1`, [

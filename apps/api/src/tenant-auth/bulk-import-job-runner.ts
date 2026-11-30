@@ -79,6 +79,7 @@ export async function runBulkImportJob({
   tenantId,
   invitedByUserId,
   tenantName,
+  tenantSubdomain,
   rows,
 }: {
   pool: Pool;
@@ -87,6 +88,8 @@ export async function runBulkImportJob({
   tenantId: string;
   invitedByUserId: string | null;
   tenantName: string;
+  /** Used to build the tenant login link in each invite email. */
+  tenantSubdomain?: string;
   rows: BulkImportRowInput[];
 }): Promise<void> {
   const invitesToSend: { email: string; oneTimePassword: string }[] = [];
@@ -168,7 +171,7 @@ export async function runBulkImportJob({
     const batch = invitesToSend.slice(i, i + EMAIL_CONCURRENCY);
     await Promise.all(
       batch.map((invite) =>
-        sendMemberInviteEmail(invite.email, invite.oneTimePassword, tenantName).catch((err) =>
+        sendMemberInviteEmail(invite.email, invite.oneTimePassword, tenantName, tenantSubdomain).catch((err) =>
           logger.error(err, "Failed to send team-member invite email (bulk import)"),
         ),
       ),

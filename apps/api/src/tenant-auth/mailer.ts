@@ -4,11 +4,9 @@ import {
   buildPasswordResetEmail,
 } from "../mail/email-templates";
 import { sendMail, __setMailSenderForTesting } from "../mail/send-mail";
+import { buildTenantUrl } from "../mail/tenant-url";
+import { OTP_VALIDITY_HOURS } from "./otp";
 
-/** Matches OTP_VALIDITY_MS in ./otp.ts (72 hours) — restated here as the copy value the templates
- * display, kept in sync by research.md §9's cross-check rather than importing the raw millisecond
- * constant into a hours-denominated field. */
-const OTP_VALIDITY_HOURS = 72;
 /** Matches RESET_TOKEN_VALIDITY_MS in ./tenant-auth-routes.ts (1 hour) — research.md §8. */
 const RESET_LINK_VALIDITY_HOURS = 1;
 
@@ -20,23 +18,25 @@ export { __setMailSenderForTesting };
 /** Sent once, right after a new tenant is provisioned, to that tenant's admin (spec 019 User Story
  * 1) — distinct copy from sendMemberInviteEmail below even though both render through the same
  * template shell (research.md §5). */
-export async function sendTenantCreationEmail(to: string, otp: string, tenantName: string): Promise<void> {
+export async function sendTenantCreationEmail(to: string, otp: string, tenantName: string, tenantSubdomain?: string): Promise<void> {
   const { subject, text, html } = buildTenantCreationEmail({
     loginEmail: to,
     tenantName,
     oneTimePassword: otp,
     otpValidityHours: OTP_VALIDITY_HOURS,
+    loginUrl: tenantSubdomain ? buildTenantUrl(tenantSubdomain, "/login") : undefined,
   });
   await sendMail({ to, subject, text, html });
 }
 
 /** Sent when an existing tenant admin invites a new team member (spec 019 User Story 2). */
-export async function sendMemberInviteEmail(to: string, otp: string, tenantName: string): Promise<void> {
+export async function sendMemberInviteEmail(to: string, otp: string, tenantName: string, tenantSubdomain?: string): Promise<void> {
   const { subject, text, html } = buildMemberInviteEmail({
     loginEmail: to,
     tenantName,
     oneTimePassword: otp,
     otpValidityHours: OTP_VALIDITY_HOURS,
+    loginUrl: tenantSubdomain ? buildTenantUrl(tenantSubdomain, "/login") : undefined,
   });
   await sendMail({ to, subject, text, html });
 }

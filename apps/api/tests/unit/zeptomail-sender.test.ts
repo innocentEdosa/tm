@@ -71,7 +71,7 @@ describe("ZeptoMailSender (contracts/zeptomail-api.md, data-model.md)", () => {
 
       const body = JSON.parse(init.body);
       expect(body).toEqual({
-        from: { address: "no-reply@example.com", name: "TM" },
+        from: { address: "no-reply@example.com", name: "GlacierHCM" },
         to: [
           {
             email_address: {

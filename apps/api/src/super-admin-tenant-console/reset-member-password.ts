@@ -14,9 +14,10 @@ import { MemberNotFoundError } from "./errors";
  * `archive-tenant.ts`'s own sequential-await pattern (no separate `db.transaction()` needed).
  *
  * The generated password is system-generated (never Super-Admin-typed) and returned exactly once —
- * never persisted anywhere, never emailed. `must_change_password`/`otp_expires_at` are deliberately
- * left untouched: the member is NOT forced to change this password at next login (spec
- * Clarifications) — this is a permanent credential, not an OTP.
+ * never persisted anywhere, never emailed. `must_change_password` is deliberately left untouched:
+ * the member is NOT forced to change this password at next login (spec Clarifications) — this is a
+ * permanent credential, not an OTP. `otp_expires_at` IS cleared, since login rejects a one-time
+ * password past that date and this new permanent password must never be treated as one.
  */
 export async function resetMemberPassword(
   db: Db,
@@ -34,7 +35,7 @@ export async function resetMemberPassword(
   const generatedPassword = generateResetPassword();
   const passwordHash = await hashPassword(generatedPassword);
 
-  await db.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, params.memberId));
+  await db.update(users).set({ passwordHash, otpExpiresAt: null, updatedAt: new Date() }).where(eq(users.id, params.memberId));
 
   await revokeUserSessions(db, { tenantId: params.tenantId, memberId: params.memberId });
 

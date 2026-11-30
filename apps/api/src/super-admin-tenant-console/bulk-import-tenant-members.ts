@@ -34,10 +34,10 @@ export interface TenantBulkImportJobDetail {
 export async function createTenantBulkImportJob(
   db: Db,
   params: { tenantId: string; superAdminId: string; rows: BulkImportRowInput[] },
-): Promise<{ jobId: string; tenantName: string }> {
+): Promise<{ jobId: string; tenantName: string; tenantSubdomain: string }> {
   const { tenantId, superAdminId, rows } = params;
 
-  const [tenant] = await db.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId));
+  const [tenant] = await db.select({ name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
   if (!tenant) {
     throw new TenantNotFoundError(`No tenant with id ${tenantId}`);
   }
@@ -47,7 +47,7 @@ export async function createTenantBulkImportJob(
     .values({ tenantId, superAdminId, status: "processing", totalRows: rows.length, processedRows: 0, results: [] })
     .returning({ id: teamImportJobs.id });
 
-  return { jobId: job.id, tenantName: tenant.name };
+  return { jobId: job.id, tenantName: tenant.name, tenantSubdomain: tenant.subdomain };
 }
 
 /**
