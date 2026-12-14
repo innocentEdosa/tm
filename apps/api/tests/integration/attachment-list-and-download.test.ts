@@ -184,7 +184,7 @@ describe("attachment list + download (spec US2 + US3, FR-006/FR-007/FR-010/FR-01
     }
   });
 
-  it("returns 403 for a caller holding neither course.view nor course.manage on both list and download-url", async () => {
+  it("is reachable by an employee with no course permission only once the course is visible to them", async () => {
     const tenantId = randomUUID();
     await seedTenant(tenantId);
     const managerId = randomUUID();
@@ -202,12 +202,19 @@ describe("attachment list + download (spec US2 + US3, FR-006/FR-007/FR-010/FR-01
       const item = await createContentItem(server, managerHeaders, module.id);
       const attachment = await createAttachment(server, managerHeaders, item.id, recording);
 
+      // These two routes need only a signed-in session, but apply the per-course visibility check:
+      // a draft course is invisible to an employee (404) and visible once the course is active.
       const noPermHeaders = { "x-test-user-id": noPermId, "x-test-tenant-id": tenantId };
-      const listResponse = await server.inject({ method: "GET", url: `/tenant/content-items/${item.id}/attachments`, headers: noPermHeaders });
-      expect(listResponse.statusCode).toBe(403);
+      const listUrl = `/tenant/content-items/${item.id}/attachments`;
+      const downloadUrl = `/tenant/attachments/${attachment.id}/download-url`;
+      expect((await server.inject({ method: "GET", url: listUrl, headers: noPermHeaders })).statusCode).toBe(404);
+      expect((await server.inject({ method: "GET", url: downloadUrl, headers: noPermHeaders })).statusCode).toBe(404);
+      // Course managers still see it while it is a draft.
+      expect((await server.inject({ method: "GET", url: listUrl, headers: managerHeaders })).statusCode).toBe(200);
 
-      const downloadResponse = await server.inject({ method: "GET", url: `/tenant/attachments/${attachment.id}/download-url`, headers: noPermHeaders });
-      expect(downloadResponse.statusCode).toBe(403);
+      await server.inject({ method: "PATCH", url: `/tenant/courses/${course.id}`, headers: managerHeaders, payload: { status: "active" } });
+      expect((await server.inject({ method: "GET", url: listUrl, headers: noPermHeaders })).statusCode).toBe(200);
+      expect((await server.inject({ method: "GET", url: downloadUrl, headers: noPermHeaders })).statusCode).toBe(200);
     } finally {
       await server.close();
     }

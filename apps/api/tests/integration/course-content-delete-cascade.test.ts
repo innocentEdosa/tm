@@ -54,7 +54,7 @@ describe("delete and cascade (spec US5, FR-009/FR-011)", () => {
       expect(response.statusCode).toBe(200);
 
       const curriculum = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      expect(curriculum.json().data[0].contentItems).toEqual([]);
+      expect(curriculum.json().data.modules[0].contentItems).toEqual([]);
     } finally {
       await server.close();
     }
@@ -79,7 +79,7 @@ describe("delete and cascade (spec US5, FR-009/FR-011)", () => {
       expect(response.statusCode).toBe(200);
 
       const curriculum = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      expect(curriculum.json().data).toEqual([]);
+      expect(curriculum.json().data.modules).toEqual([]);
 
       const itemStillFetchable = await server.inject({ method: "PATCH", url: `/tenant/content-items/${item1.id}`, headers, payload: { title: "still here?" } });
       expect(itemStillFetchable.statusCode).toBe(404);

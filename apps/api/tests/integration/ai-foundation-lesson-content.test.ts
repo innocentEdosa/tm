@@ -256,6 +256,8 @@ describe("Lesson Content AI — get_course_lesson_content", () => {
       const courseId = await createTestCourse(tenantId, adminId, server);
       const moduleId = await createTestModule(tenantId, adminId, courseId, server);
       const lessonId = await createTestLesson(tenantId, adminId, moduleId, server);
+      // Learners only see a PUBLISHED course; publish after authoring (editing content sends it back to draft).
+      await server.inject({ method: "PATCH", url: `/tenant/courses/${courseId}`, headers: { "x-test-user-id": adminId, "x-test-tenant-id": tenantId }, payload: { status: "active" } });
       const conversationId = randomUUID();
       await seedConversation(tenantId, noPermId, conversationId);
 

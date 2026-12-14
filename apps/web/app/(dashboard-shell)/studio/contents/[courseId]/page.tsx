@@ -26,7 +26,7 @@ export default async function CourseEditorPage({ params }: { params: Promise<{ c
     <CourseEditorClient
       courseId={courseId}
       canManage={permissions.includes("course.manage")}
-      currentUserEmail={currentUserEmail}
+      currentUserEmail={currentUserEmail ?? ""}
       subdomain={subdomain}
     />
   );

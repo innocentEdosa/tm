@@ -62,7 +62,7 @@ export default async function LoginPage() {
     { cache: "no-store" },
   );
   const resolveBody = (await resolveRes.json().catch(() => null)) as {
-    data?: { tenantName?: string; enabledAuthMethods?: string[] };
+    data?: { tenantName?: string; enabledAuthMethods?: string[]; phoneCodeChannel?: string | null; codeLoginAvailable?: boolean };
   } | null;
 
   return (
@@ -70,6 +70,8 @@ export default async function LoginPage() {
       subdomain={subdomain}
       tenantName={resolveBody?.data?.tenantName ?? subdomain}
       enabledAuthMethods={resolveBody?.data?.enabledAuthMethods ?? []}
+      phoneCodeChannel={resolveBody?.data?.phoneCodeChannel ?? null}
+      codeLoginAvailable={resolveBody?.data?.codeLoginAvailable ?? false}
     />
   );
 }

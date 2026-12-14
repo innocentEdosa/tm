@@ -1,13 +1,14 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState, type ComponentType, type Dispatch, type SetStateAction } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal, X } from "lucide-react";
 import { Button, Input, Card, Badge, PageHeader, Pagination, Drawer } from "@tm/ui";
+import PhoneInput from "@/app/_shared/sign-in/phone-input";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps } from "@tm/form-builder";
-import { startBulkImport, fetchProcessingBulkImportJobs, pollBulkImportJob, downloadBulkImportErrorReport, type BulkImportResultRow } from "@/lib/team-bulk-import";
+import { startBulkImport, fetchProcessingBulkImportJobs, pollBulkImportJob, fetchInviteSmsAvailable, downloadBulkImportErrorReport, type BulkImportResultRow } from "@/lib/team-bulk-import";
 import { requestFieldAssist } from "@/lib/ai-field-assist";
 import BulkImportModal from "@/app/_shared/team-bulk-import-modal";
 
@@ -54,7 +55,10 @@ function departmentPath(departmentId: string, allDepartments: DepartmentOption[]
 interface MemberRow {
   id: string;
   fullName: string;
-  email: string;
+  /** Phone-only members have no email. */
+  email: string | null;
+  phone: string | null;
+  phoneVerified: boolean;
   avatarUrl: string | null;
   roleId: string;
   roleName: string;
@@ -175,6 +179,11 @@ interface MemberFormFieldState {
   formDepartmentId: string;
   setFormDepartmentId: Dispatch<SetStateAction<string>>;
   editingMemberId: string | null;
+  formPhone: string;
+  setFormPhone: Dispatch<SetStateAction<string>>;
+  editOriginalPhone: string;
+  editPhoneVerified: boolean;
+  phoneResend: ReactNode;
   roleOptions: RoleOption[];
   activeDepartmentOptions: DepartmentOption[];
   allDepartments: DepartmentOption[];
@@ -205,10 +214,9 @@ function MemberEmailField({ error }: FieldRendererProps) {
     <Input
       label="Email"
       type="email"
-      required
       error={error}
       disabled={!!editingMemberId}
-      hint={editingMemberId ? "Email can't be changed here." : undefined}
+      hint={editingMemberId ? "Email can't be changed here." : "Optional if you add a phone number below."}
       value={formEmail}
       onChange={(e) => setFormEmail(e.target.value)}
     />
@@ -245,15 +253,52 @@ function DepartmentField() {
   );
 }
 
+// The member's one phone number: it is also their sign-in number. Unverified numbers can be edited
+// (and trigger the text invite for members who haven't set a password); once verified, only the member
+// can change it from their own profile — same as email.
+function MemberPhoneField({ field, error }: FieldRendererProps) {
+  const { formPhone, setFormPhone, editingMemberId, editPhoneVerified, formEmail, phoneResend } = useMemberFieldContext();
+  if (editingMemberId && editPhoneVerified) {
+    return (
+      <Input
+        label={field.label}
+        disabled
+        value={formPhone}
+        onChange={() => {}}
+        hint="Verified. Only the member can change it, from their own profile."
+      />
+    );
+  }
+  return (
+    <div>
+      <PhoneInput
+        id={`member-field-${field.fieldKey}`}
+        label={field.label}
+        optional={!!formEmail.trim() || !!editingMemberId || !field.isRequired}
+        value={formPhone}
+        onChange={setFormPhone}
+        error={error}
+      />
+      {phoneResend}
+    </div>
+  );
+}
+
+/** Keeps the profile's displayed "Phone Number" value equal to the sign-in number. */
+function withPhoneValue(values: Record<string, unknown>, phone: string): Record<string, unknown> {
+  return phone ? { ...values, phone_number: phone } : values;
+}
+
 const MEMBER_FIELD_RENDERERS: Record<string, ComponentType<FieldRendererProps>> = {
+  phone_number: MemberPhoneField,
   full_name: FullNameField,
   email: MemberEmailField,
   role_id: RoleField,
   department_id: DepartmentField,
 };
 
-const ROW_ACTIONS_MENU_WIDTH = 140;
-const ROW_ACTIONS_MENU_HEIGHT = 84;
+const ROW_ACTIONS_MENU_WIDTH = 150;
+const ROW_ACTIONS_MENU_HEIGHT = 120;
 
 // Mirrors settings/forms's own FieldRowActionsMenu (portal-based, click-outside-to-close).
 // Archiving is hidden entirely for the caller's own row — mirrors the server-side self-archive
@@ -261,10 +306,12 @@ const ROW_ACTIONS_MENU_HEIGHT = 84;
 function RowActionsMenu({
   onEdit,
   onToggleArchive,
+  onResendInvite,
   isArchived,
   isSelf,
 }: {
   onEdit: () => void;
+  onResendInvite?: () => void;
   onToggleArchive: () => void;
   isArchived: boolean;
   isSelf: boolean;
@@ -332,6 +379,18 @@ function RowActionsMenu({
             >
               Edit
             </button>
+            {onResendInvite && (
+              <button
+                type="button"
+                className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-secondary hover:bg-slate-50 hover:text-primary"
+                onClick={() => {
+                  setOpen(false);
+                  onResendInvite();
+                }}
+              >
+                Resend invite
+              </button>
+            )}
             {!isSelf && (
               <button
                 type="button"
@@ -409,7 +468,25 @@ export default function TeamSettingsClient({
   // `role_id`/`department_id` are `isSystem` rows this page still renders with dedicated
   // controls (via `MEMBER_FIELD_RENDERERS`, spec FR-029); only real tenant custom fields render
   // generically.
-  const { form: memberEffectiveForm } = useEffectiveForm("member", subdomain);
+  const { form: loadedMemberForm } = useEffectiveForm("member", subdomain);
+  // Email is optional when a phone number is given (checked in handleFormSubmit), so don't let the generic
+  // required-field check block an email-less submit.
+  const memberEffectiveForm = useMemo(
+    () =>
+      loadedMemberForm
+        ? {
+            ...loadedMemberForm,
+            steps: loadedMemberForm.steps.map((step) => ({
+              ...step,
+              sections: step.sections.map((section) => ({
+                ...section,
+                fields: section.fields.map((f) => (f.fieldKey === "email" ? { ...f, isRequired: false } : f)),
+              })),
+            })),
+          }
+        : loadedMemberForm,
+    [loadedMemberForm],
+  );
   const layoutFields = memberEffectiveForm?.steps.flatMap((step) => step.sections.flatMap((section) => section.fields)) ?? [];
   const tenantCustomFields = layoutFields.filter((f) => !f.isSystem);
 
@@ -423,6 +500,14 @@ export default function TeamSettingsClient({
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [formFullName, setFormFullName] = useState("");
   const [formEmail, setFormEmail] = useState("");
+  // Optional sign-in phone (E.164, create only) — recorded unverified; the member proves it from their own profile.
+  const [formPhone, setFormPhone] = useState("");
+  // Edit mode: the number on file, so we only send `phone` when it changed, and whether it's verified (then it's
+  // read-only here — only the member can change a verified number).
+  const [editOriginalPhone, setEditOriginalPhone] = useState("");
+  const [editPhoneVerified, setEditPhoneVerified] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<{ tone: "info" | "warn"; text: string } | null>(null);
+  const [resendState, setResendState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [formRoleId, setFormRoleId] = useState("");
   const [formDepartmentId, setFormDepartmentId] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -447,7 +532,13 @@ export default function TeamSettingsClient({
 
   useEffect(() => {
     if (editingMemberId && editMemberCustomFieldValuesQuery.data) {
-      setFormCustomFieldValues(editMemberCustomFieldValuesQuery.data);
+      // Older data can hold a numeric value for a text field (e.g. a phone typed as digits). Normalise to text so the
+      // untouched value passes the "must be text" check on save instead of blocking it.
+      const loaded = { ...editMemberCustomFieldValuesQuery.data };
+      for (const field of tenantCustomFields) {
+        if (field.fieldType === "text" && typeof loaded[field.fieldKey] === "number") loaded[field.fieldKey] = String(loaded[field.fieldKey]);
+      }
+      setFormCustomFieldValues(loaded);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editMemberCustomFieldValuesQuery.data]);
@@ -456,6 +547,10 @@ export default function TeamSettingsClient({
     setEditingMemberId(null);
     setFormFullName("");
     setFormEmail("");
+    setFormPhone("");
+    setEditOriginalPhone("");
+    setEditPhoneVerified(false);
+    setResendState("idle");
     setFormRoleId("");
     setFormDepartmentId("");
     setFormCustomFieldValues({});
@@ -469,7 +564,11 @@ export default function TeamSettingsClient({
   function openEditForm(member: MemberRow) {
     setEditingMemberId(member.id);
     setFormFullName(member.fullName);
-    setFormEmail(member.email);
+    setFormEmail(member.email ?? "");
+    setFormPhone(member.phone ?? "");
+    setEditOriginalPhone(member.phone ?? "");
+    setEditPhoneVerified(member.phoneVerified);
+    setResendState("idle");
     setFormRoleId(member.roleId);
     setFormDepartmentId(member.departmentId ?? "");
     setFormCustomFieldValues({});
@@ -481,7 +580,7 @@ export default function TeamSettingsClient({
   function validateFormCustomFields(): boolean {
     const errors: Record<string, string> = {};
     for (const field of tenantCustomFields) {
-      const value = formCustomFieldValues[field.fieldKey];
+      const value = field.fieldKey === "phone_number" ? formPhone : formCustomFieldValues[field.fieldKey];
       const isEmpty = value === undefined || value === null || value === "";
       if (isEmpty) {
         if (field.isRequired) {
@@ -507,11 +606,39 @@ export default function TeamSettingsClient({
     role_id: formRoleId,
     department_id: formDepartmentId,
     ...formCustomFieldValues,
+    phone_number: formPhone,
   };
 
   function handleMemberFieldChange(fieldKey: string, value: unknown) {
     setFormCustomFieldValues((v) => ({ ...v, [fieldKey]: value }));
   }
+
+  const resendButton =
+    editingMemberId && !editPhoneVerified && editOriginalPhone && formPhone === editOriginalPhone ? (
+      <button
+        type="button"
+        className="mt-2 text-sm font-medium text-cta hover:text-cta-hover disabled:text-slate-400"
+        disabled={resendState === "sending"}
+        onClick={async () => {
+          setResendState("sending");
+          try {
+            const r = await fetch(`${TENANT_API_BASE}/team/${editingMemberId}/resend-phone-invite?subdomain=${encodeURIComponent(subdomain)}`, {
+              method: "POST",
+              credentials: "include",
+            });
+            setResendState(r.ok ? "sent" : "error");
+          } catch {
+            setResendState("error");
+          }
+        }}
+      >
+        {resendState === "sent" ? "Text sent" : resendState === "error" ? "Couldn't send — try again" : "Resend text invite"}
+      </button>
+    ) : null;
+
+  // The phone field lives in the General form; if an admin removed it from the form layout, keep a
+  // standalone input so a sign-in number can still be set.
+  const formHasPhoneField = layoutFields.some((f) => f.fieldKey === "phone_number");
 
   const memberFieldContextValue: MemberFormFieldState = {
     formFullName,
@@ -523,6 +650,11 @@ export default function TeamSettingsClient({
     formDepartmentId,
     setFormDepartmentId,
     editingMemberId,
+    formPhone,
+    setFormPhone,
+    editOriginalPhone,
+    editPhoneVerified,
+    phoneResend: resendButton,
     roleOptions,
     activeDepartmentOptions,
     allDepartments,
@@ -641,6 +773,31 @@ export default function TeamSettingsClient({
     onError: (err: Error) => setListError(err.message),
   });
 
+  async function handleResendInvite(member: MemberRow) {
+    setListError(null);
+    setSaveNotice(null);
+    try {
+      const res = await fetch(`${TENANT_API_BASE}/team/${member.id}/resend-invite?subdomain=${encodeURIComponent(subdomain)}`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const json = (await res.json().catch(() => null)) as { message?: string; data?: { email: string; sms: string } } | null;
+      if (!res.ok) {
+        setListError(json?.message ?? "Couldn't resend the invitation. Try again.");
+        return;
+      }
+      const sent = [json?.data?.email === "sent" ? "email" : null, json?.data?.sms === "sent" ? "text message" : null].filter(Boolean).join(" and ");
+      const failed = json?.data?.email === "failed" || (json?.data?.sms && !["sent", "not_applicable"].includes(json.data.sms));
+      setSaveNotice(
+        failed
+          ? { tone: "warn", text: `Invitation resent by ${sent}, but the other channel couldn't be delivered.` }
+          : { tone: "info", text: `Invitation resent to ${member.fullName} by ${sent}.` },
+      );
+    } catch {
+      setListError("Couldn't reach the server. Try again.");
+    }
+  }
+
   function handleToggleArchive(member: MemberRow) {
     toggleArchiveMutation.mutate(member);
   }
@@ -656,7 +813,8 @@ export default function TeamSettingsClient({
               fullName: formFullName,
               roleId: formRoleId,
               departmentId: formDepartmentId || null,
-              customFieldValues: formCustomFieldValues,
+              customFieldValues: withPhoneValue(formCustomFieldValues, editPhoneVerified ? editOriginalPhone : formPhone),
+              ...(!editPhoneVerified && formPhone !== editOriginalPhone ? { phone: formPhone || null } : {}),
             }),
           })
         : await fetch(`${API_BASE}/team?subdomain=${encodeURIComponent(subdomain)}`, {
@@ -665,19 +823,32 @@ export default function TeamSettingsClient({
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               fullName: formFullName,
-              email: formEmail,
+              email: formEmail.trim() || undefined,
               roleId: formRoleId,
               departmentId: formDepartmentId || undefined,
-              customFieldValues: formCustomFieldValues,
+              customFieldValues: withPhoneValue(formCustomFieldValues, formPhone),
+              phone: formPhone || undefined,
             }),
           });
       if (res.status !== 201 && res.status !== 200) {
         const json = (await res.json().catch(() => null)) as { message?: string } | null;
         throw new Error(json?.message ?? "Couldn't save this team member. Try again.");
       }
+      const json = (await res.json().catch(() => null)) as { data?: { inviteSms?: string } } | null;
+      return json?.data?.inviteSms ?? "not_applicable";
     },
-    onSuccess: () => {
+    onSuccess: (inviteSms) => {
       setFormOpen(false);
+      if (inviteSms === "sent") {
+        setSaveNotice({ tone: "info", text: "A text message with a link to verify their number and set a password was sent." });
+      } else if (inviteSms === "unavailable" || inviteSms === "failed") {
+        setSaveNotice({
+          tone: "warn",
+          text: "Saved, but the text message couldn't be sent. Open the member and choose “Resend text invite” once SMS is working.",
+        });
+      } else {
+        setSaveNotice(null);
+      }
       reloadMembers();
     },
     onError: (err: Error) => setFormError(err.message || "Couldn't reach the server. Try again."),
@@ -690,6 +861,10 @@ export default function TeamSettingsClient({
     setFormError(null);
     if (!formRoleId) {
       setFormError("Role is required.");
+      return;
+    }
+    if (!editingMemberId && !formEmail.trim() && !formPhone) {
+      setFormError("Enter an email address or a phone number.");
       return;
     }
     if (!validateFormCustomFields()) {
@@ -717,6 +892,20 @@ export default function TeamSettingsClient({
       </div>
 
       {listError && <div className="banner-error mt-4">{listError}</div>}
+
+      {saveNotice && (
+        <div
+          role="status"
+          className={`mt-4 flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-sm ${
+            saveNotice.tone === "warn" ? "border-amber-200 bg-amber-50 text-amber-800" : "border-border bg-slate-50 text-secondary"
+          }`}
+        >
+          <span>{saveNotice.text}</span>
+          <button type="button" className="font-medium underline" onClick={() => setSaveNotice(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {importBanner && (
         <div
@@ -839,7 +1028,7 @@ export default function TeamSettingsClient({
                   </td>
                   <td className="px-4 py-3 text-sm text-secondary">{member.roleName}</td>
                   <td className="px-4 py-3 text-sm text-secondary">{member.departmentName ?? "—"}</td>
-                  <td className="px-4 py-3 text-sm text-secondary">{member.email}</td>
+                  <td className="px-4 py-3 text-sm text-secondary">{member.email ?? member.phone ?? "—"}</td>
                   <td className="px-4 py-3 text-sm">
                     {member.isArchived ? (
                       <Badge variant="neutral">Archived</Badge>
@@ -855,6 +1044,9 @@ export default function TeamSettingsClient({
                         <RowActionsMenu
                           onEdit={() => openEditForm(member)}
                           onToggleArchive={() => handleToggleArchive(member)}
+                          onResendInvite={
+                            member.accountStatus !== "active" && !member.isArchived ? () => handleResendInvite(member) : undefined
+                          }
                           isArchived={member.isArchived}
                           isSelf={member.id === currentUserId}
                         />
@@ -886,6 +1078,7 @@ export default function TeamSettingsClient({
           api={{
             start: (rows) => startBulkImport(subdomain, rows),
             poll: (jobId, onUpdate) => pollBulkImportJob(jobId, subdomain, onUpdate),
+            smsAvailable: () => fetchInviteSmsAvailable(subdomain),
           }}
           tenantCustomFields={tenantCustomFields.map((f) => ({ fieldKey: f.fieldKey, label: f.label, fieldType: f.fieldType, isRequired: f.isRequired }))}
           onImported={reloadMembers}
@@ -900,11 +1093,28 @@ export default function TeamSettingsClient({
       >
         {!editingMemberId && (
           <p className="text-sm text-slate-600">
-            They&apos;ll receive an email with a one-time password to get started.
+            They&apos;ll get an email with a one-time password, and a text message with a link to verify their number and set a password if you add a phone number.
           </p>
         )}
 
         {formError && <div className="banner-error mt-4">{formError}</div>}
+
+        {!formHasPhoneField && (
+          <div className="mt-4">
+            {editingMemberId && editPhoneVerified ? (
+              <div>
+                <p className="field-label">Phone number</p>
+                <p className="text-sm text-slate-700">{editOriginalPhone}</p>
+                <p className="field-hint mt-1">Verified. Only the member can change it, from their own profile.</p>
+              </div>
+            ) : (
+              <>
+                <PhoneInput id="member-phone" label="Phone number" value={formPhone} onChange={setFormPhone} optional={!!formEmail.trim() || !!editingMemberId} />
+                {resendButton}
+              </>
+            )}
+          </div>
+        )}
 
         <div className="mt-4">
           <MemberFieldContext.Provider value={memberFieldContextValue}>

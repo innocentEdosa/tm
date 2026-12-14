@@ -37,8 +37,9 @@ export async function prepareTnaAssignmentEmails(
 ): Promise<PreparedTnaEmail[]> {
   if (assignments.length === 0) return [];
   const userIds = Array.from(new Set(assignments.map((a) => a.userId)));
-  const recipients = await tenantDb.select({ id: users.id, email: users.email }).from(users).where(inArray(users.id, userIds));
-  const emailByUserId = new Map(recipients.map((r) => [r.id, r.email]));
+  const recipients = await tenantDb.select({ id: users.id, email: users.email, emailVerifiedAt: users.emailVerifiedAt }).from(users).where(inArray(users.id, userIds));
+  // Only a VERIFIED address is emailed (never a phone-only member, never an address nobody has proven).
+  const emailByUserId = new Map(recipients.filter((r) => r.email && r.emailVerifiedAt).map((r) => [r.id, r.email as string]));
 
   const [tenant] = await tenantDb.select({ subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
   if (!tenant) {
@@ -63,8 +64,8 @@ export async function prepareTnaReminderEmails(
   items: { userId: string; assignmentId: string }[],
 ): Promise<PreparedTnaEmail[]> {
   if (items.length === 0) return [];
-  const recipients = await tenantDb.select({ id: users.id, email: users.email }).from(users).where(inArray(users.id, Array.from(new Set(items.map((i) => i.userId)))));
-  const emailByUserId = new Map(recipients.map((r) => [r.id, r.email]));
+  const recipients = await tenantDb.select({ id: users.id, email: users.email, emailVerifiedAt: users.emailVerifiedAt }).from(users).where(inArray(users.id, Array.from(new Set(items.map((i) => i.userId)))));
+  const emailByUserId = new Map(recipients.filter((r) => r.email && r.emailVerifiedAt).map((r) => [r.id, r.email as string]));
   const [tenant] = await tenantDb.select({ subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
   if (!tenant) return [];
   const prepared: PreparedTnaEmail[] = [];

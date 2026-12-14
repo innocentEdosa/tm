@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import QueryProvider from "@/lib/query-provider";
+import SessionExpiryGuard from "@/app/_shared/session-expiry-guard";
 import { getActiveTheme } from "@/lib/theme-config";
 // Design system lock (2026-07-05, Desktop Shell Visual Language spec) — Inter for body/UI text,
 // Plus Jakarta Sans for headings/display, JetBrains Mono for monospace — per constitution Principle
@@ -53,6 +54,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en" data-theme={theme}>
       <body className="antialiased">
+        <SessionExpiryGuard />
         <QueryProvider>{children}</QueryProvider>
       </body>
     </html>

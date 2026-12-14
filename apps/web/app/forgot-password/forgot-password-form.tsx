@@ -2,12 +2,15 @@
 
 import { useState } from "react";
 import { Button, Input } from "@tm/ui";
+import PhoneResetFlow from "./phone-reset-flow";
 
 const API_BASE = "/tenant-api/tenant-auth";
 
-export default function ForgotPasswordForm({ subdomain }: { subdomain: string }) {
+export default function ForgotPasswordForm({ subdomain, by = "email" }: { subdomain: string; by?: "email" | "phone" }) {
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<"idle" | "loading" | "done">("idle");
+
+  if (by === "phone") return <PhoneResetFlow subdomain={subdomain} />;
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();

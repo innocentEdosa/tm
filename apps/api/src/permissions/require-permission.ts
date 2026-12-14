@@ -67,9 +67,12 @@ export async function userHasAnyPermission(
 export async function listUsersWithPermission(
   tenantDb: TenantDb,
   permissionKey: string,
-): Promise<{ id: string; email: string; fullName: string }[]> {
+): Promise<{ id: string; email: string | null; fullName: string }[]> {
+  // `email` is only returned for a VERIFIED address (`email_verified_at`): this list feeds notification
+  // emails, which must never go to an address nobody has proven they own — or to a phone-only member.
+  // The row itself is still returned (in-app notifications use `id`), so callers skip a null `email`.
   const rows = await tenantDb.execute(sql`
-    SELECT DISTINCT u.id AS "id", u.email AS "email", u.full_name AS "fullName"
+    SELECT DISTINCT u.id AS "id", CASE WHEN u.email_verified_at IS NOT NULL THEN u.email END AS "email", u.full_name AS "fullName"
     FROM users u
     JOIN user_roles ur ON ur.user_id = u.id
     JOIN role_permissions rp ON rp.role_id = ur.role_id
@@ -77,7 +80,7 @@ export async function listUsersWithPermission(
     WHERE p.key = ${permissionKey}
       AND u.archived_at IS NULL
   `);
-  return rows.rows as { id: string; email: string; fullName: string }[];
+  return rows.rows as { id: string; email: string | null; fullName: string }[];
 }
 
 /**

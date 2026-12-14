@@ -11,6 +11,7 @@ import { guessContentType } from "./mime-types";
 import { parseByteRange, type ByteRange } from "./byte-range";
 import * as storage from "../storage/storage";
 import { resolveTenantStorageFolder } from "../storage/tenant-storage-path";
+import { isContentItemVisibleToCaller, isCourseVisibleToCaller } from "../courses/tenant-course-routes";
 
 const SUSPEND_DATA_MAX_LENGTH = 4096;
 
@@ -47,9 +48,15 @@ interface CmiCommitBody {
 /** contracts/scorm-runtime-api.md. Learner runtime routes — `course.view` (or `course.manage`), reusing
  * the Learner Progress spec's own access model (research.md §4/§10). */
 const tenantScormRuntimeRoutes: FastifyPluginAsync = async (fastify) => {
-  async function resolveScoPackageItem(tenantDb: typeof fastify.db, contentItemId: string) {
-    const [item] = await tenantDb.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.id, contentItemId));
+  async function canSee(tenantDb: typeof fastify.db, userId: string, item: { id: string; courseId: string | null }) {
+    return item.courseId ? isCourseVisibleToCaller(tenantDb, userId, item.courseId) : isContentItemVisibleToCaller(tenantDb, userId, item.id);
+  }
+
+  /** Returns null (→ 404) when the item or package doesn't exist or the caller can't see its course. */
+  async function resolveScoPackageItem(tenantDb: typeof fastify.db, userId: string, contentItemId: string) {
+    const [item] = await tenantDb.select({ id: contentItems.id, courseId: contentItems.courseId }).from(contentItems).where(eq(contentItems.id, contentItemId));
     if (!item) return null;
+    if (!(await canSee(tenantDb, userId, item))) return null;
     const [scoItem] = await tenantDb.select().from(scormPackageItems).where(eq(scormPackageItems.contentItemId, contentItemId));
     if (!scoItem) return null;
     return scoItem;
@@ -58,13 +65,11 @@ const tenantScormRuntimeRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /tenant/content-items/:contentItemId/scorm/launch — spec FR-005/FR-011, contracts §GET launch.
   fastify.get<{ Params: { contentItemId: string } }>(
     "/tenant/content-items/:contentItemId/scorm/launch",
-    // "My Learning" is open to any authenticated tenant user — same bounded trade-off as the
-    // attachments routes (tenant-attachment-routes.ts): no new per-course visibility check added
-    // here, just the permission-key gate removed.
+    // "My Learning" is open to any authenticated tenant user; visibility is checked per course below.
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { contentItemId } = request.params;
-      const scoItem = await resolveScoPackageItem(request.tenantDb, contentItemId);
+      const scoItem = await resolveScoPackageItem(request.tenantDb, request.user!.id, contentItemId);
       if (!scoItem) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
@@ -144,16 +149,25 @@ const tenantScormRuntimeRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /tenant/scorm/packages/:packageId/files/* — contracts §GET files, research.md §7.
   fastify.get<{ Params: { packageId: string; "*": string } }>(
     "/tenant/scorm/packages/:packageId/files/*",
-    // "My Learning" is open to any authenticated tenant user — same bounded trade-off as the
-    // attachments routes (tenant-attachment-routes.ts): no new per-course visibility check added
-    // here, just the permission-key gate removed.
+    // "My Learning" is open to any authenticated tenant user; visibility is checked per course below.
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { packageId } = request.params;
       const relativePath = request.params["*"];
 
-      const [packageItem] = await request.tenantDb.select({ id: scormPackageItems.id }).from(scormPackageItems).where(eq(scormPackageItems.packageId, packageId));
-      if (!packageItem) {
+      const packageItems = await request.tenantDb
+        .select({ id: contentItems.id, courseId: contentItems.courseId })
+        .from(scormPackageItems)
+        .innerJoin(contentItems, eq(contentItems.id, scormPackageItems.contentItemId))
+        .where(eq(scormPackageItems.packageId, packageId));
+      let visible = false;
+      for (const packageItem of packageItems) {
+        if (await canSee(request.tenantDb, request.user!.id, packageItem)) {
+          visible = true;
+          break;
+        }
+      }
+      if (!visible) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 
@@ -197,13 +211,11 @@ const tenantScormRuntimeRoutes: FastifyPluginAsync = async (fastify) => {
   // PUT /tenant/content-items/:contentItemId/scorm/cmi — spec FR-007/FR-008, contracts §PUT cmi.
   fastify.put<{ Params: { contentItemId: string }; Body: CmiCommitBody }>(
     "/tenant/content-items/:contentItemId/scorm/cmi",
-    // "My Learning" is open to any authenticated tenant user — same bounded trade-off as the
-    // attachments routes (tenant-attachment-routes.ts): no new per-course visibility check added
-    // here, just the permission-key gate removed.
+    // "My Learning" is open to any authenticated tenant user; visibility is checked per course below.
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { contentItemId } = request.params;
-      const scoItem = await resolveScoPackageItem(request.tenantDb, contentItemId);
+      const scoItem = await resolveScoPackageItem(request.tenantDb, request.user!.id, contentItemId);
       if (!scoItem) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }

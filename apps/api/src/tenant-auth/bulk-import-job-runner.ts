@@ -6,6 +6,9 @@ import { withTenantConnection } from "../db/with-tenant-connection";
 import { findRoleByName, findDepartmentByName } from "./team-write-validation";
 import { createTeamMember } from "./create-team-member";
 import { sendMemberInviteEmail } from "./mailer";
+import { INVITE_LINK_VALIDITY_DAYS, buildInviteUrl, issueInviteLink } from "./invite-links";
+import { canSendInvite, sendInviteMessage } from "../messaging/registry";
+import { users } from "../db/schema/users";
 
 // CSV bulk-import (Team Members) — a soft cap enforced both client-side (an immediate, clear
 // message the moment a too-large file is parsed, before ever uploading) and server-side (a real
@@ -33,6 +36,8 @@ export interface BulkImportRowInput {
   roleName?: string;
   departmentName?: string;
   customFieldValues?: Record<string, unknown>;
+  /** Optional sign-in phone (E.164 with country code); imported unverified. */
+  phone?: string;
 }
 
 export interface BulkImportResultEntry {
@@ -93,13 +98,25 @@ export async function runBulkImportJob({
   rows: BulkImportRowInput[];
 }): Promise<void> {
   const invitesToSend: { email: string; oneTimePassword: string }[] = [];
+  // Members with a phone number get the SMS link (they're all brand new, hence unverified). The link is
+  // created inside the row's own transaction; the text itself goes out after the loop, like the emails.
+  const smsToSend: { phone: string; code: string }[] = [];
+  const smsAvailable = canSendInvite();
+  let inviterName = tenantName;
+  if (invitedByUserId) {
+    const found = await withTenantConnection(pool, tenantId, (tenantDb) =>
+      tenantDb.select({ fullName: users.fullName }).from(users).where(eq(users.id, invitedByUserId)),
+    ).catch(() => []);
+    if (found[0]) inviterName = found[0].fullName;
+  }
 
   try {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const rowNumber = row.rowNumber ?? i + 1;
       const fullName = row.fullName?.trim();
-      const email = row.email?.trim();
+      const email = row.email?.trim() ?? "";
+      const phoneInput = row.phone?.trim() ?? "";
       const roleName = row.roleName?.trim();
 
       let resultEntry: BulkImportResultEntry;
@@ -107,8 +124,8 @@ export async function runBulkImportJob({
       // Defense in depth — the client's own preview step already filters these out, but this
       // endpoint never trusts that; a malformed row here is a real per-row error, not something that
       // aborts the rest of the batch.
-      if (!fullName || !email || !roleName) {
-        resultEntry = { row: rowNumber, email: email ?? "", status: "error", message: "Full name, email, and role are required." };
+      if (!fullName || (!email && !phoneInput) || !roleName) {
+        resultEntry = { row: rowNumber, email: email || phoneInput, status: "error", message: "Full name, role, and an email or phone number are required." };
       } else {
         try {
           const rowResult = await withTenantConnection(pool, tenantId, async (tenantDb) => {
@@ -132,25 +149,34 @@ export async function runBulkImportJob({
             const created = await createTeamMember(
               tenantDb,
               { tenantId, invitedByUserId },
-              { fullName, email, roleId: role.id, departmentId, customFieldValues: row.customFieldValues },
+              { fullName, email: email || null, roleId: role.id, departmentId, customFieldValues: row.customFieldValues, phone: row.phone },
             );
             if (!created.ok) {
               return { ok: false as const, message: created.message };
             }
-            return { ok: true as const, email: created.email, oneTimePassword: created.oneTimePassword };
+            const inviteCode =
+              created.phone && smsAvailable ? await issueInviteLink(tenantDb, { tenantId, userId: created.id }) : null;
+            return {
+              ok: true as const,
+              email: created.email,
+              phone: created.phone,
+              oneTimePassword: created.oneTimePassword,
+              inviteCode,
+            };
           });
 
           if (!rowResult.ok) {
-            resultEntry = { row: rowNumber, email, status: "error", message: rowResult.message };
+            resultEntry = { row: rowNumber, email: email || phoneInput, status: "error", message: rowResult.message };
           } else {
-            resultEntry = { row: rowNumber, email: rowResult.email, status: "created" };
-            invitesToSend.push({ email: rowResult.email, oneTimePassword: rowResult.oneTimePassword });
+            resultEntry = { row: rowNumber, email: rowResult.email ?? rowResult.phone ?? "", status: "created" };
+            if (rowResult.email) invitesToSend.push({ email: rowResult.email, oneTimePassword: rowResult.oneTimePassword });
+            if (rowResult.phone && rowResult.inviteCode) smsToSend.push({ phone: rowResult.phone, code: rowResult.inviteCode });
           }
         } catch (err) {
           // An unexpected failure (not one of createTeamMember's own typed results) — still recorded
           // as a per-row error rather than aborting the rest of the batch.
           logger.error({ err, rowNumber }, "Bulk team import: row failed unexpectedly");
-          resultEntry = { row: rowNumber, email, status: "error", message: "Something went wrong importing this row." };
+          resultEntry = { row: rowNumber, email: email || phoneInput, status: "error", message: "Something went wrong importing this row." };
         }
       }
 
@@ -174,6 +200,22 @@ export async function runBulkImportJob({
         sendMemberInviteEmail(invite.email, invite.oneTimePassword, tenantName, tenantSubdomain).catch((err) =>
           logger.error(err, "Failed to send team-member invite email (bulk import)"),
         ),
+      ),
+    );
+  }
+
+  for (let i = 0; i < smsToSend.length; i += EMAIL_CONCURRENCY) {
+    const batch = smsToSend.slice(i, i + EMAIL_CONCURRENCY);
+    await Promise.all(
+      batch.map((sms) =>
+        sendInviteMessage({
+          channel: "sms",
+          to: sms.phone,
+          inviterName,
+          companyName: tenantName,
+          link: tenantSubdomain ? buildInviteUrl(tenantSubdomain, sms.code) : sms.code,
+          validityDays: INVITE_LINK_VALIDITY_DAYS,
+        }).catch((err) => logger.error({ err: err instanceof Error ? err.message : "unknown" }, "Failed to send invite SMS (bulk import)")),
       ),
     );
   }

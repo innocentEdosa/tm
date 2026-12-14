@@ -55,7 +55,7 @@ describe("course module create (spec US1, FR-001/FR-010/FR-011/FR-012)", () => {
       expect(second.statusCode).toBe(201);
 
       const curriculum = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      const titles = curriculum.json().data.map((m: { title: string }) => m.title);
+      const titles = curriculum.json().data.modules.map((m: { title: string }) => m.title);
       expect(titles).toEqual(["Module 1: Introduction", "Module 2: Advanced"]);
     } finally {
       await server.close();

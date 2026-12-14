@@ -273,7 +273,7 @@ describe("progress record own (spec US1, FR-001..FR-007/FR-017)", () => {
     }
   });
 
-  it("returns 403 for a caller holding neither course.view nor course.manage", async () => {
+  it("lets any signed-in employee record their OWN progress — no course permission needed", async () => {
     const tenantId = randomUUID();
     await seedTenant(tenantId);
     const managerId = randomUUID();
@@ -292,7 +292,12 @@ describe("progress record own (spec US1, FR-001..FR-007/FR-017)", () => {
 
       const noPermHeaders = { "x-test-user-id": noPermId, "x-test-tenant-id": tenantId };
       const response = await server.inject({ method: "PUT", url: `/tenant/content-items/${item.id}/progress`, headers: noPermHeaders, payload: { status: "in_progress" } });
-      expect(response.statusCode).toBe(403);
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data.status).toBe("in_progress");
+
+      // It's the caller's own row: the course manager's progress on the same item is untouched.
+      const managerProgress = await server.inject({ method: "GET", url: `/tenant/content-items/${item.id}/progress`, headers: managerHeaders });
+      expect(managerProgress.json().data.status).not.toBe("in_progress");
     } finally {
       await server.close();
     }

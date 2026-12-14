@@ -237,7 +237,7 @@ describe("scorm launch and runtime (spec US2/US3, FR-005..FR-011)", () => {
     }
   });
 
-  it("returns 403 for a caller holding neither course.view nor course.manage on both launch and file-proxy", async () => {
+  it("is reachable by an employee with no course permission only once the course is visible, on launch and file-proxy", async () => {
     const tenantId = randomUUID();
     await seedTenant(tenantId);
     const managerId = randomUUID();
@@ -256,11 +256,17 @@ describe("scorm launch and runtime (spec US2/US3, FR-005..FR-011)", () => {
       const { packageId } = await importPackage(server, managerHeaders, item.id, recording);
 
       const noPermHeaders = { "x-test-user-id": noPermId, "x-test-tenant-id": tenantId };
-      const launchResponse = await server.inject({ method: "GET", url: `/tenant/content-items/${item.id}/scorm/launch`, headers: noPermHeaders });
-      expect(launchResponse.statusCode).toBe(403);
+      // Any signed-in employee may call these, but the per-course visibility check applies: 404 while the
+      // course is a draft, 200 once it is active.
+      const launchUrl = `/tenant/content-items/${item.id}/scorm/launch`;
+      const fileUrl = `/tenant/scorm/packages/${packageId}/files/sco1/index.html`;
+      expect((await server.inject({ method: "GET", url: launchUrl, headers: noPermHeaders })).statusCode).toBe(404);
+      expect((await server.inject({ method: "GET", url: fileUrl, headers: noPermHeaders })).statusCode).toBe(404);
+      expect((await server.inject({ method: "GET", url: launchUrl, headers: managerHeaders })).statusCode).toBe(200);
 
-      const fileResponse = await server.inject({ method: "GET", url: `/tenant/scorm/packages/${packageId}/files/sco1/index.html`, headers: noPermHeaders });
-      expect(fileResponse.statusCode).toBe(403);
+      await server.inject({ method: "PATCH", url: `/tenant/courses/${course.id}`, headers: managerHeaders, payload: { status: "active" } });
+      expect((await server.inject({ method: "GET", url: launchUrl, headers: noPermHeaders })).statusCode).toBe(200);
+      expect((await server.inject({ method: "GET", url: fileUrl, headers: noPermHeaders })).statusCode).toBe(200);
     } finally {
       await server.close();
     }

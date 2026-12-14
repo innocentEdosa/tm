@@ -28,7 +28,7 @@ export default async function CoursePerformancePage({ params }: { params: Promis
     <CoursePerformanceClient
       courseId={courseId}
       readOnly={!permissions.includes("course.manage")}
-      currentUserEmail={currentUserEmail}
+      currentUserEmail={currentUserEmail ?? ""}
       subdomain={subdomain}
     />
   );

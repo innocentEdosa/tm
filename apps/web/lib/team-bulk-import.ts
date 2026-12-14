@@ -40,9 +40,12 @@ export interface BulkImportJobSummary {
 export interface StartBulkImportRow {
   rowNumber: number;
   fullName: string;
-  email: string;
+  /** Optional when a phone number is given. */
+  email?: string;
   roleName: string;
   departmentName?: string;
+  /** Optional sign-in phone in E.164; imported unverified. */
+  phone?: string;
   customFieldValues?: Record<string, unknown>;
 }
 
@@ -129,4 +132,14 @@ export function downloadCsv(filename: string, headerRow: string[], rows: string[
 export function downloadBulkImportErrorReport(results: BulkImportResultRow[]): void {
   const rows = results.filter((r) => r.status !== "created").map((r) => [String(r.row), r.email, r.message ?? "Import failed"]);
   downloadCsv("team-import-errors.csv", ["Row", "Email", "Reason"], rows);
+}
+
+/** Whether an SMS provider that can send the "verify your number" invitation is configured right now. */
+export async function fetchInviteSmsAvailable(subdomain: string): Promise<boolean> {
+  try {
+    const data = await fetchJson<{ available: boolean }>("/team/invite-sms-status", subdomain);
+    return data.available;
+  } catch {
+    return false;
+  }
 }

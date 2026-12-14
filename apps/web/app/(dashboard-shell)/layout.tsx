@@ -5,6 +5,7 @@ import { getTenantSession } from "@/lib/tenant-session";
 import { AiAssistantLauncher } from "@/app/_shared/ai-assistant/ai-assistant-launcher";
 import { AiPageContextProvider } from "@/app/_shared/ai-assistant/ai-page-context";
 import { NotificationBell } from "@/app/_shared/notifications/notification-bell";
+import { EmailVerificationPrompt } from "@/app/_shared/email-verification/email-verification-prompt";
 
 const API_BASE = "/tenant-api/tenant-auth";
 
@@ -337,6 +338,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
       <AiPageContextProvider>
         {children}
         <AiAssistantLauncher subdomain={subdomain} />
+        {!session.emailVerified && <EmailVerificationPrompt subdomain={subdomain} email={session.email} />}
       </AiPageContextProvider>
     </AppShell>
   );

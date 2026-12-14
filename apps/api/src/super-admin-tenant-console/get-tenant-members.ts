@@ -9,7 +9,7 @@ import { TenantNotFoundError } from "./errors";
 export interface TenantMemberRow {
   id: string;
   fullName: string;
-  email: string;
+  email: string | null;
   roleId: string;
   roleName: string;
   departmentId: string | null;

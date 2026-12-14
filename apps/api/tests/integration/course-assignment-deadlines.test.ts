@@ -18,7 +18,10 @@ async function createCourse(server: Server, headers: Headers, title = `Course ${
     headers,
     payload: { title, category: "Technical", deliveryMode: "virtual", duration: { value: 1, unit: "hours" } },
   });
-  return response.json().data as { id: string };
+  const course = response.json().data as { id: string };
+  // Learners only ever see a PUBLISHED course (a draft is hidden whatever its assignments say).
+  await server.inject({ method: "PATCH", url: `/tenant/courses/${course.id}`, headers, payload: { status: "active" } });
+  return course;
 }
 
 async function putAssignments(server: Server, headers: Headers, courseId: string, body: Record<string, unknown>) {

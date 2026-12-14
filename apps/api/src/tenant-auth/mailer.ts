@@ -2,8 +2,9 @@ import {
   buildTenantCreationEmail,
   buildMemberInviteEmail,
   buildPasswordResetEmail,
+  buildLoginCodeEmail,
 } from "../mail/email-templates";
-import { sendMail, __setMailSenderForTesting } from "../mail/send-mail";
+import { sendMail, trySendMail, __setMailSenderForTesting } from "../mail/send-mail";
 import { buildTenantUrl } from "../mail/tenant-url";
 import { OTP_VALIDITY_HOURS } from "./otp";
 
@@ -47,4 +48,16 @@ export async function sendPasswordResetEmail(to: string, resetLink: string): Pro
     linkValidityHours: RESET_LINK_VALIDITY_HOURS,
   });
   await sendMail({ to, subject, text, html });
+}
+
+/** Sends a verification code by email. Returns false when delivery failed (never throws) so the caller can
+ * log/audit it; an unconfigured mail provider counts as "skipped", the same as every other email here. */
+export async function sendLoginCodeEmail(
+  to: string,
+  code: string,
+  validityMinutes: number,
+  purpose: "login" | "password_reset" | "email_verify" = "login",
+): Promise<boolean> {
+  const { subject, text, html } = buildLoginCodeEmail({ code, validityMinutes, purpose });
+  return trySendMail({ to, subject, text, html });
 }

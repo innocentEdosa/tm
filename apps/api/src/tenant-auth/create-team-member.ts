@@ -7,6 +7,7 @@ import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fie
 import type { FieldValidationError } from "../custom-fields/field-validation";
 import { generateOneTimePassword, otpExpiryFromNow } from "./otp";
 import { hashPassword } from "../platform-auth/password";
+import { normalizeEmail, normalizePhone } from "./identifier";
 
 interface PgErrorCause {
   code?: string;
@@ -18,16 +19,23 @@ export function pgErrorCode(err: unknown): string | undefined {
 
 export interface CreateTeamMemberInput {
   fullName: string;
-  email: string;
+  /** Optional when a phone number is given (phone-only staff). At least one of the two is required. */
+  email?: string | null;
   roleId: string;
   departmentId?: string | null;
   customFieldValues?: Record<string, unknown>;
+  /** Optional sign-in phone number. Stored UNVERIFIED — it can't sign anyone in until the member proves it
+   * (SMS invite link, or tenant-auth/phone-routes.ts); never auto-linked from an admin-typed value. */
+  phone?: string | null;
 }
 
 export type CreateTeamMemberResult =
-  | { ok: true; id: string; email: string; oneTimePassword: string }
+  | { ok: true; id: string; email: string | null; phone: string | null; oneTimePassword: string }
+  | { ok: false; reason: "contact_required"; message: string }
+  | { ok: false; reason: "email_invalid"; message: string }
   | { ok: false; reason: "role_not_found"; message: string }
   | { ok: false; reason: "department_not_found"; message: string }
+  | { ok: false; reason: "phone_invalid"; message: string }
   | { ok: false; reason: "custom_field_invalid"; message: string; errors: FieldValidationError[] }
   | { ok: false; reason: "duplicate_email"; message: string };
 
@@ -71,6 +79,26 @@ export async function createTeamMember(
     return { ok: false, reason: "department_not_found", message: "Department not found or not active" };
   }
 
+  let email: string | null = null;
+  if (input.email && input.email.trim()) {
+    email = normalizeEmail(input.email);
+    if (!email) {
+      return { ok: false, reason: "email_invalid", message: "Enter a valid email address." };
+    }
+  }
+
+  let phone: string | null = null;
+  if (input.phone && input.phone.trim()) {
+    phone = normalizePhone(input.phone);
+    if (!phone) {
+      return { ok: false, reason: "phone_invalid", message: "Phone number must be a valid number including the country code, e.g. +2348012345678" };
+    }
+  }
+
+  if (!email && !phone) {
+    return { ok: false, reason: "contact_required", message: "Enter an email address or a phone number." };
+  }
+
   // Spec 013 US3, research.md §5 — validated before any write, mirroring Department's own
   // established order exactly (validate everything first, write only after all checks pass).
   const fields = input.customFieldValues ? await getFormFields(tenantDb, "member") : [];
@@ -83,14 +111,18 @@ export async function createTeamMember(
 
   const oneTimePassword = generateOneTimePassword();
 
-  let createdUser: { id: string; email: string };
+  let createdUser: { id: string; email: string | null };
   try {
     [createdUser] = await tenantDb
       .insert(users)
       .values({
         tenantId: ctx.tenantId,
         fullName: input.fullName,
-        email: input.email.trim().toLowerCase(),
+        email,
+        // Unverified until the member proves the address: by signing in with the emailed one-time password and
+        // setting a password (tenant-auth-routes.ts `set-password`), or via the "verify your email" prompt.
+        emailVerifiedAt: null,
+        phone,
         passwordHash: await hashPassword(oneTimePassword),
         mustChangePassword: true,
         otpExpiresAt: otpExpiryFromNow(),
@@ -113,5 +145,5 @@ export async function createTeamMember(
     await writeCustomFieldValues(tenantDb, ctx.tenantId, "member", createdUser.id, input.customFieldValues, fields);
   }
 
-  return { ok: true, id: createdUser.id, email: createdUser.email, oneTimePassword };
+  return { ok: true, id: createdUser.id, email: createdUser.email, phone, oneTimePassword };
 }

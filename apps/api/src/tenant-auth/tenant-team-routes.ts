@@ -17,7 +17,12 @@ import * as storage from "../storage/storage";
 import { getFormFields } from "../custom-fields/field-key-uniqueness";
 import { validateCustomFieldValues, writeCustomFieldValues } from "../custom-fields/save-values";
 import { createTeamMember } from "./create-team-member";
+import { normalizePhone } from "./identifier";
 import { sendMemberInviteEmail } from "./mailer";
+import { generateOneTimePassword, otpExpiryFromNow } from "./otp";
+import { hashPassword } from "../platform-auth/password";
+import { sendInviteSms, type InviteSmsOutcome } from "./invite-links";
+import { canSendInvite } from "../messaging/registry";
 import { runBulkImportJob, BULK_IMPORT_MAX_ROWS, type BulkImportRowInput } from "./bulk-import-job-runner";
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -69,7 +74,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       }
       if (request.query.search) {
         const term = `%${request.query.search}%`;
-        conditions.push(or(ilike(users.fullName, term), ilike(users.email, term))!);
+        conditions.push(or(ilike(users.fullName, term), ilike(users.email, term), ilike(users.phone, term))!);
       }
       // Archive capability (spec 013, HR feedback round) — archived members are hidden by default;
       // an explicit `includeArchived=true` reveals them (e.g. an "Include archived" toggle).
@@ -87,6 +92,8 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
           id: users.id,
           fullName: users.fullName,
           email: users.email,
+          phone: users.phone,
+          phoneVerifiedAt: users.phoneVerifiedAt,
           mustChangePassword: users.mustChangePassword,
           archivedAt: users.archivedAt,
           departmentId: departments.id,
@@ -141,6 +148,8 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
         id: row.id,
         fullName: row.fullName,
         email: row.email,
+        phone: row.phone,
+        phoneVerified: row.phoneVerifiedAt !== null,
         avatarUrl: avatarUrlByUserId.get(row.id) ?? null,
         roleId: row.roleId,
         roleName: row.roleName,
@@ -180,6 +189,8 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
           id: users.id,
           fullName: users.fullName,
           email: users.email,
+          phone: users.phone,
+          phoneVerifiedAt: users.phoneVerifiedAt,
           mustChangePassword: users.mustChangePassword,
           archivedAt: users.archivedAt,
           departmentId: departments.id,
@@ -223,6 +234,10 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
           id: row.id,
           fullName: row.fullName,
           email: row.email,
+          // Sign-in phone (distinct from the free-text "Phone Number" profile field). Already scoped above to
+          // the member themself or someone holding a team-management grant.
+          phone: row.phone,
+          phoneVerified: row.phoneVerifiedAt !== null,
           avatarUrl,
           roleId: row.roleId,
           roleName: row.roleName,
@@ -270,6 +285,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       roleId?: string;
       departmentId?: string;
       customFieldValues?: Record<string, unknown>;
+      phone?: string;
     };
   }>(
     "/tenant-auth/team",
@@ -280,9 +296,9 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       ],
     },
     async (request, reply) => {
-      const { fullName, email, roleId, departmentId, customFieldValues } = request.body ?? {};
-      if (!fullName || !email || !roleId) {
-        return reply.code(400).send({ success: false, message: "fullName, email, and roleId are required" });
+      const { fullName, email, roleId, departmentId, customFieldValues, phone } = request.body ?? {};
+      if (!fullName || !roleId || (!email?.trim() && !phone?.trim())) {
+        return reply.code(400).send({ success: false, message: "fullName, roleId, and an email address or phone number are required" });
       }
 
       const tenantId = request.user!.tenantId;
@@ -290,7 +306,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       const result = await createTeamMember(
         request.tenantDb,
         { tenantId, invitedByUserId: request.user!.id },
-        { fullName, email, roleId, departmentId, customFieldValues },
+        { fullName, email, roleId, departmentId, customFieldValues, phone },
       );
 
       if (!result.ok) {
@@ -303,6 +319,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(422).send({ success: false, message: result.message });
       }
 
+      let inviteSms: InviteSmsOutcome | "not_applicable" = "not_applicable";
       try {
         // research.md §6 — RLS-scoped read (tenant_isolation policy, 0009_rls_tenants.sql) through
         // the same request.tenantDb every other read in this file already uses; `tenants.name` isn't
@@ -311,12 +328,24 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
           .select({ name: tenants.name, subdomain: tenants.subdomain })
           .from(tenants)
           .where(eq(tenants.id, tenantId));
-        await sendMemberInviteEmail(result.email, result.oneTimePassword, tenant.name, tenant.subdomain);
+        if (result.email) {
+          await sendMemberInviteEmail(result.email, result.oneTimePassword, tenant.name, tenant.subdomain);
+        }
+        // A brand-new member is by definition unverified, so a phone number gets the SMS link (phone-only
+        // staff have no other way in). Failure never fails the create — it's reported for the admin.
+        if (result.phone) {
+          const [actor] = await request.tenantDb.select({ fullName: users.fullName }).from(users).where(eq(users.id, request.user!.id));
+          inviteSms = await sendInviteSms(
+            request.tenantDb,
+            { tenantId, userId: result.id, phone: result.phone, inviterName: actor?.fullName ?? tenant.name, companyName: tenant.name, subdomain: tenant.subdomain },
+            request.log,
+          );
+        }
       } catch (err) {
-        request.log.error(err, "Failed to send team-member invite email");
+        request.log.error(err, "Failed to send team-member invite");
       }
 
-      return reply.code(201).send({ success: true, data: { id: result.id, email: result.email } });
+      return reply.code(201).send({ success: true, data: { id: result.id, email: result.email, inviteSms } });
     },
   );
 
@@ -459,6 +488,7 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
       departmentId?: string | null;
       customFieldValues?: Record<string, unknown>;
       archived?: boolean;
+      phone?: string | null;
     };
   }>(
     "/tenant/team/:userId",
@@ -470,11 +500,43 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
     },
     async (request, reply) => {
       const { userId } = request.params;
-      const { fullName, roleId, departmentId, customFieldValues, archived } = request.body ?? {};
+      const { fullName, roleId, departmentId, customFieldValues, archived, phone } = request.body ?? {};
 
-      const [existing] = await request.tenantDb.select({ id: users.id }).from(users).where(eq(users.id, userId));
+      const [existing] = await request.tenantDb
+        .select({
+          id: users.id,
+          email: users.email,
+          phone: users.phone,
+          phoneVerifiedAt: users.phoneVerifiedAt,
+          mustChangePassword: users.mustChangePassword,
+        })
+        .from(users)
+        .where(eq(users.id, userId));
       if (!existing) {
         return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      // Sign-in phone: an admin may record one (unverified until the member proves it) but may never replace or
+      // clear a number the member has already VERIFIED — changing that needs the member's own re-authentication
+      // (tenant-auth/phone-routes.ts). Same value re-submitted is a no-op.
+      let phoneUpdate: { phone: string | null; phoneVerifiedAt: Date | null } | undefined;
+      if (phone !== undefined) {
+        const next = phone === null || phone.trim() === "" ? null : normalizePhone(phone);
+        if (phone !== null && phone.trim() !== "" && !next) {
+          return reply.code(422).send({ success: false, message: "Phone number must be a valid number including the country code, e.g. +2348012345678" });
+        }
+        if (next !== existing.phone) {
+          if (existing.phoneVerifiedAt) {
+            return reply.code(409).send({
+              success: false,
+              message: "This member's phone number is verified. They can change it from their own profile.",
+            });
+          }
+          if (next === null && !existing.email) {
+            return reply.code(422).send({ success: false, message: "This member has no email address, so their phone number can't be removed." });
+          }
+          phoneUpdate = { phone: next, phoneVerifiedAt: null };
+        }
       }
 
       // research.md §1 — validated before any write, identical rules to POST.
@@ -510,16 +572,38 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      if (fullName !== undefined || departmentId !== undefined || archived !== undefined) {
+      if (fullName !== undefined || departmentId !== undefined || archived !== undefined || phoneUpdate !== undefined) {
         await request.tenantDb
           .update(users)
           .set({
+            ...(phoneUpdate ?? {}),
             ...(fullName !== undefined ? { fullName } : {}),
             ...(departmentId !== undefined ? { departmentId } : {}),
             ...(archived !== undefined ? { archivedAt: archived ? new Date() : null } : {}),
             updatedAt: new Date(),
           })
           .where(eq(users.id, userId));
+      }
+
+      // The member hasn't activated their account yet (still on the one-time password) and now has a new
+      // number → text them the verify-and-set-password link. An already-activated member is left alone: they
+      // verify the number themselves from their profile. Failure never fails the save.
+      let inviteSms: InviteSmsOutcome | "not_applicable" = "not_applicable";
+      if (phoneUpdate?.phone && existing.mustChangePassword) {
+        try {
+          const [tenant] = await request.tenantDb
+            .select({ name: tenants.name, subdomain: tenants.subdomain })
+            .from(tenants)
+            .where(eq(tenants.id, request.user!.tenantId));
+          const [actor] = await request.tenantDb.select({ fullName: users.fullName }).from(users).where(eq(users.id, request.user!.id));
+          inviteSms = await sendInviteSms(
+            request.tenantDb,
+            { tenantId: request.user!.tenantId, userId, phone: phoneUpdate.phone, inviterName: actor?.fullName ?? tenant.name, companyName: tenant.name, subdomain: tenant.subdomain },
+            request.log,
+          );
+        } catch (err) {
+          request.log.error(err, "Failed to send phone invite");
+        }
       }
 
       // research.md §2 — a single-row update, preserving the "exactly one role per user" invariant
@@ -567,8 +651,109 @@ const tenantTeamRoutes: FastifyPluginAsync = async (fastify) => {
           isArchived: row.archivedAt !== null,
           invitedByName: row.invitedByName,
           invitedAt: row.invitedAt,
+          inviteSms,
         },
       });
+    },
+  );
+
+  // GET /tenant-auth/team/invite-sms-status — lets the UI (bulk import) say how many texts will go out and
+  // warn up front when no SMS provider can send them.
+  fastify.get(
+    "/tenant-auth/team/invite-sms-status",
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("manage_team_members", "team.create")] },
+    async () => ({ success: true, data: { available: canSendInvite() } }),
+  );
+
+  // POST /tenant/team/:userId/resend-phone-invite — re-texts the verify-and-set-password link to a member who
+  // hasn't activated yet (the first SMS failed or the link expired). Replaces any earlier unused link.
+  fastify.post<{ Params: { userId: string } }>(
+    "/tenant/team/:userId/resend-phone-invite",
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("manage_team_members", "team.edit")] },
+    async (request, reply) => {
+      const { userId } = request.params;
+      const tenantId = request.user!.tenantId;
+      const [target] = await request.tenantDb
+        .select({ phone: users.phone, mustChangePassword: users.mustChangePassword, archivedAt: users.archivedAt })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!target) return reply.code(404).send({ success: false, message: "Not found" });
+      if (!target.phone || !target.mustChangePassword || target.archivedAt) {
+        return reply.code(409).send({ success: false, message: "This member has no pending phone invitation to resend." });
+      }
+      const [tenant] = await request.tenantDb
+        .select({ name: tenants.name, subdomain: tenants.subdomain })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId));
+      const [actor] = await request.tenantDb.select({ fullName: users.fullName }).from(users).where(eq(users.id, request.user!.id));
+      const outcome = await sendInviteSms(
+        request.tenantDb,
+        { tenantId, userId, phone: target.phone, inviterName: actor?.fullName ?? tenant.name, companyName: tenant.name, subdomain: tenant.subdomain },
+        request.log,
+      );
+      if (outcome === "unavailable") {
+        return reply.code(503).send({ success: false, message: "Text messages can't be sent right now. Check your SMS provider settings." });
+      }
+      if (outcome === "failed") {
+        return reply.code(502).send({ success: false, message: "The text message couldn't be delivered. Try again shortly." });
+      }
+      return reply.code(200).send({ success: true });
+    },
+  );
+
+  // POST /tenant/team/:userId/resend-invite — re-sends the invitation to a member who hasn't activated yet,
+  // on every channel they have: a fresh one-time-password email (replacing the earlier one) and, with a
+  // phone number, the verify-and-set-password text link. Each channel reports its own outcome.
+  fastify.post<{ Params: { userId: string } }>(
+    "/tenant/team/:userId/resend-invite",
+    { preHandler: [requireTenantUserSession(), requireAnyPermission("manage_team_members", "team.edit")] },
+    async (request, reply) => {
+      const { userId } = request.params;
+      const tenantId = request.user!.tenantId;
+      const [target] = await request.tenantDb
+        .select({ email: users.email, phone: users.phone, mustChangePassword: users.mustChangePassword, archivedAt: users.archivedAt })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!target) return reply.code(404).send({ success: false, message: "Not found" });
+      if (!target.mustChangePassword || target.archivedAt) {
+        return reply.code(409).send({ success: false, message: "This member has already activated their account." });
+      }
+      const [tenant] = await request.tenantDb
+        .select({ name: tenants.name, subdomain: tenants.subdomain })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId));
+
+      let email: "sent" | "failed" | "not_applicable" = "not_applicable";
+      if (target.email) {
+        try {
+          const oneTimePassword = generateOneTimePassword();
+          await request.tenantDb
+            .update(users)
+            .set({ passwordHash: await hashPassword(oneTimePassword), otpExpiresAt: otpExpiryFromNow() })
+            .where(eq(users.id, userId));
+          await sendMemberInviteEmail(target.email, oneTimePassword, tenant.name, tenant.subdomain);
+          email = "sent";
+        } catch (err) {
+          request.log.error(err, "Failed to resend team-member invite email");
+          email = "failed";
+        }
+      }
+
+      let sms: InviteSmsOutcome | "not_applicable" = "not_applicable";
+      if (target.phone) {
+        const [actor] = await request.tenantDb.select({ fullName: users.fullName }).from(users).where(eq(users.id, request.user!.id));
+        sms = await sendInviteSms(
+          request.tenantDb,
+          { tenantId, userId, phone: target.phone, inviterName: actor?.fullName ?? tenant.name, companyName: tenant.name, subdomain: tenant.subdomain },
+          request.log,
+        );
+      }
+
+      const anySent = email === "sent" || sms === "sent";
+      if (!anySent) {
+        return reply.code(502).send({ success: false, message: "The invitation couldn't be sent. Check your email and SMS settings and try again.", data: { email, sms } });
+      }
+      return reply.code(200).send({ success: true, data: { email, sms } });
     },
   );
 };

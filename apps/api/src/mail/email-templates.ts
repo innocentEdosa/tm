@@ -300,6 +300,66 @@ export function buildPasswordResetEmail(input: PasswordResetEmailInput): EmailTe
   return { subject: "Reset your GlacierHCM password", text, html };
 }
 
+export interface LoginCodeEmailInput {
+  code: string;
+  validityMinutes: number;
+  /** What the code is for — drives the heading/subject only. */
+  purpose: "login" | "password_reset" | "email_verify";
+}
+
+function loginCodeBlock(code: string, validityMinutes: number): EmailBlock {
+  const safeCode = escapeHtml(code);
+  return {
+    html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 24px 0;background-color:${COLOR_ACCENT_SOFT};border:1px solid ${COLOR_BORDER};border-radius:16px;">
+      <tr>
+        <td align="center" style="padding:24px 16px 8px 16px;">
+          <span style="display:block;font-size:12px;font-weight:700;color:${COLOR_MUTED};text-transform:uppercase;letter-spacing:0.12em;">Your verification code</span>
+        </td>
+      </tr>
+      <tr>
+        <td align="center" style="padding:4px 16px 4px 16px;">
+          <span style="display:inline-block;font-family:${MONO_STACK};font-size:32px;line-height:40px;font-weight:700;letter-spacing:0.2em;color:${COLOR_PRIMARY};background-color:#ffffff;border:1px dashed ${COLOR_ACCENT};border-radius:10px;padding:10px 18px;-webkit-user-select:all;user-select:all;">${safeCode}</span>
+        </td>
+      </tr>
+      <tr>
+        <td align="center" style="padding:8px 16px 22px 16px;">
+          <span style="font-size:14px;line-height:20px;color:${COLOR_TEXT};">This code expires in <strong>${validityMinutes} ${validityMinutes === 1 ? "minute" : "minutes"}</strong> and can only be used once.</span>
+        </td>
+      </tr>
+    </table>`,
+    text: `Your verification code:\n\n${code}\n\nIt expires in ${validityMinutes} ${validityMinutes === 1 ? "minute" : "minutes"} and can only be used once.`,
+  };
+}
+
+/** Verification-code email (passwordless sign-in, password reset by code). */
+export function buildLoginCodeEmail(input: LoginCodeEmailInput): EmailTemplateResult {
+  const isReset = input.purpose === "password_reset";
+  const isVerify = input.purpose === "email_verify";
+  const blocks: EmailBlock[] = [
+    paragraph(
+      isReset
+        ? "Use this code to reset your GlacierHCM password."
+        : isVerify
+          ? "Use this code to verify your email address on GlacierHCM."
+          : "Use this code to sign in to your GlacierHCM account.",
+    ),
+    loginCodeBlock(input.code, input.validityMinutes),
+  ];
+  const footerNote = isReset
+    ? "If you didn't request this, you can ignore this email. Your password will remain unchanged."
+    : isVerify
+      ? "If you didn't ask to verify this email address, you can ignore this email. Never share this code with anyone."
+      : "If you didn't try to sign in, you can ignore this email. Never share this code with anyone.";
+  const heading = isReset ? "Reset your password" : isVerify ? "Verify your email" : "Your sign-in code";
+  const { html, text } = renderShell(heading, blocks, footerNote);
+
+  return {
+    subject: isReset ? "Your GlacierHCM password reset code" : isVerify ? "Your GlacierHCM email verification code" : "Your GlacierHCM sign-in code",
+    text,
+    html,
+  };
+}
+
 export interface CourseUpdateAvailableEmailInput {
   courseTitle: string;
   manageUrl: string;

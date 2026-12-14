@@ -136,18 +136,34 @@ describe("course list + lookup (spec US2, FR-002/FR-003/FR-004/FR-007/FR-008)", 
     }
   });
 
-  it("returns 403 for a caller holding neither course.view nor course.manage", async () => {
+  it("shows an employee with no course permission only published courses, never drafts", async () => {
     const tenantId = randomUUID();
     await seedTenant(tenantId);
+    const managerId = randomUUID();
+    await seedUser(tenantId, managerId);
+    await seedUserWithRole(tenantId, managerId, ["course.manage"]);
     const userId = randomUUID();
     await seedUser(tenantId, userId);
     await seedUserWithRole(tenantId, userId, []);
 
     const server = await buildTestServer();
     try {
+      const managerHeaders = { "x-test-user-id": managerId, "x-test-tenant-id": tenantId };
       const headers = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
-      const response = await server.inject({ method: "GET", url: "/tenant/courses", headers });
-      expect(response.statusCode).toBe(403);
+      const draft = await createCourse(server, managerHeaders, { title: "Draft Course" });
+      const published = await createCourse(server, managerHeaders, { title: "Published Course" });
+      await server.inject({ method: "PATCH", url: `/tenant/courses/${published.id}`, headers: managerHeaders, payload: { status: "active" } });
+
+      // My Learning is open to every employee (no permission needed), but a draft is never visible to them —
+      // not in the list, not by id — while the course manager still sees both.
+      const list = await server.inject({ method: "GET", url: "/tenant/courses", headers });
+      expect(list.statusCode).toBe(200);
+      expect(list.json().data.map((c: { title: string }) => c.title)).toEqual(["Published Course"]);
+      expect((await server.inject({ method: "GET", url: `/tenant/courses/${published.id}`, headers })).statusCode).toBe(200);
+      expect((await server.inject({ method: "GET", url: `/tenant/courses/${draft.id}`, headers })).statusCode).toBe(404);
+
+      const managerList = await server.inject({ method: "GET", url: "/tenant/courses", headers: managerHeaders });
+      expect(managerList.json().data.map((c: { title: string }) => c.title).sort()).toEqual(["Draft Course", "Published Course"]);
     } finally {
       await server.close();
     }

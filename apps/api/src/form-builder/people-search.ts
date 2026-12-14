@@ -40,7 +40,7 @@ export async function searchPeopleAndRoles(tenantDb: Db, search: string): Promis
     .limit(RESULT_LIMIT_PER_KIND);
 
   return [
-    ...userRows.map((u): PersonOrRoleResult => ({ type: "user", id: u.id, label: u.fullName, sublabel: u.email })),
+    ...userRows.map((u): PersonOrRoleResult => ({ type: "user", id: u.id, label: u.fullName, sublabel: u.email ?? undefined })),
     ...roleRows.map((r): PersonOrRoleResult => ({ type: "role", id: r.id, label: r.name })),
   ];
 }
@@ -55,7 +55,7 @@ export async function resolvePeopleAndRoles(tenantDb: Db, userIds: string[], rol
     : [];
   const roleRows = roleIds.length ? await tenantDb.select({ id: roles.id, name: roles.name }).from(roles).where(inArray(roles.id, roleIds)) : [];
   return [
-    ...userRows.map((u): PersonOrRoleResult => ({ type: "user", id: u.id, label: u.fullName, sublabel: u.email })),
+    ...userRows.map((u): PersonOrRoleResult => ({ type: "user", id: u.id, label: u.fullName, sublabel: u.email ?? undefined })),
     ...roleRows.map((r): PersonOrRoleResult => ({ type: "role", id: r.id, label: r.name })),
   ];
 }

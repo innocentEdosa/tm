@@ -1,4 +1,4 @@
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getTenantSession } from "@/lib/tenant-session";
 
@@ -33,7 +33,10 @@ export default async function TenantLandingPage() {
 
   const session = await getTenantSession(subdomain);
   if (!session.authenticated) {
-    redirect("/login");
+    // A cookie that no longer resolves to a session is an expired/revoked sign-in: clear it on the way to the
+    // login page, so it isn't sent (and rejected) on every request from now on.
+    const hasStaleCookie = (await cookies()).has("tm_tenant_session");
+    redirect(hasStaleCookie ? "/session-expired" : "/login");
   }
   redirect(session.mustChangePassword ? "/set-password" : "/dashboard");
 }

@@ -61,7 +61,7 @@ describe("content item create (spec US2, FR-003/FR-004/FR-005/FR-011/FR-012)", (
       }
 
       const curriculum = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      const items = curriculum.json().data[0].contentItems;
+      const items = curriculum.json().data.modules[0].contentItems;
       expect(items.map((i: { title: string }) => i.title)).toEqual(cases.map((c) => c.title));
     } finally {
       await server.close();

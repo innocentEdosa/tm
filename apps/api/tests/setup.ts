@@ -9,6 +9,12 @@ import { join } from "node:path";
 const defaults: Record<string, string> = {
   DATABASE_URL: "postgresql://tm:tm_password@localhost:5433/tm_dev",
   APP_DATABASE_URL: "postgresql://tm_app:tm_app_password@localhost:5433/tm_dev",
+  // Verification-code login (tenant-auth/login-code-*): a test-only HMAC key, the docker-compose Redis,
+  // and the mock SMS provider — the only place ALLOW_MOCK_MESSAGING is ever switched on.
+  AUTH_CODE_HMAC_SECRET: "test-only-auth-code-hmac-secret",
+  REDIS_URL: "redis://localhost:6380",
+  SMS_PROVIDER: "mock",
+  ALLOW_MOCK_MESSAGING: "true",
 };
 
 const envTestPath = join(__dirname, "..", ".env.test");

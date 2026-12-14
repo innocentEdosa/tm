@@ -130,6 +130,7 @@ export async function provisionTenant(
         tenantId,
         fullName: input.admin.fullName,
         email: input.admin.email,
+        emailVerifiedAt: null, // verified when they sign in with the emailed one-time password and set a password
         passwordHash: await hashPassword(oneTimePassword),
         mustChangePassword: true,
         otpExpiresAt: otpExpiryFromNow(),
@@ -182,7 +183,7 @@ export async function provisionTenant(
     // research.md/spec Edge Cases) — a slow/unreachable SMTP server can never fail or roll back an
     // otherwise-successful provisioning attempt.
     await sendProvisioningOneTimePasswordEmail({
-      email: createdAdmin.email,
+      email: createdAdmin.email as string,
       otp: oneTimePassword,
       tenantName: createdTenant.name,
       tenantSubdomain: createdTenant.subdomain,
@@ -194,7 +195,7 @@ export async function provisionTenant(
       admin: {
         id: createdAdmin.id,
         fullName: createdAdmin.fullName,
-        email: createdAdmin.email,
+        email: createdAdmin.email as string,
         roleAssigned: hrAdminRole.name,
       },
     };

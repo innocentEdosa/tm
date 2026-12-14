@@ -57,6 +57,10 @@ async function createQuiz(
 }
 
 async function putAssignments(server: Server, headers: Headers, courseId: string, body: Record<string, unknown>) {
+  // Learners only ever see a PUBLISHED course (a draft is hidden whatever its assignments say). Publishing
+  // happens here — after the content is authored, since editing course content sends an active course back
+  // to draft — and right before the learner steps of each test.
+  await server.inject({ method: "PATCH", url: `/tenant/courses/${courseId}`, headers, payload: { status: "active" } });
   return server.inject({ method: "PUT", url: `/tenant/courses/${courseId}/assignments`, headers, payload: body });
 }
 

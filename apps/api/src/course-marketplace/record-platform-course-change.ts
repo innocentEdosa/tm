@@ -61,6 +61,8 @@ export async function recordPlatformCourseChange(
       listUsersWithPermission(tenantDb, "course.manage"),
     );
     for (const recipient of recipients) {
+      // No email for a member without a verified address (including phone-only members).
+      if (!recipient.email) continue;
       await sendCourseUpdateAvailableEmail(recipient.email, course.title, manageUrl);
     }
 

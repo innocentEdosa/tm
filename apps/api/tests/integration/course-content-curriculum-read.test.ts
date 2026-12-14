@@ -40,7 +40,8 @@ describe("curriculum read (spec US3, FR-002/FR-010/FR-011)", () => {
 
       const response = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
       expect(response.statusCode).toBe(200);
-      const data = response.json().data;
+      // The curriculum is `{ modules, standaloneContentItems, outlineOrder }`.
+      const data = response.json().data.modules;
       expect(data).toHaveLength(2);
       expect(data[0].title).toBe("Module 1");
       expect(data[0].contentItems.map((i: { title: string }) => i.title)).toEqual(["V1", "A1"]);
@@ -65,7 +66,7 @@ describe("curriculum read (spec US3, FR-002/FR-010/FR-011)", () => {
 
       const response = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
       expect(response.statusCode).toBe(200);
-      expect(response.json().data).toEqual([]);
+      expect(response.json().data.modules).toEqual([]);
     } finally {
       await server.close();
     }
@@ -97,7 +98,7 @@ describe("curriculum read (spec US3, FR-002/FR-010/FR-011)", () => {
     }
   });
 
-  it("returns 403 for a caller holding neither course.view nor course.manage", async () => {
+  it("hides a draft course from an employee with no course permission, and shows it once published", async () => {
     const tenantId = randomUUID();
     await seedTenant(tenantId);
     const managerId = randomUUID();
@@ -112,9 +113,15 @@ describe("curriculum read (spec US3, FR-002/FR-010/FR-011)", () => {
       const managerHeaders = { "x-test-user-id": managerId, "x-test-tenant-id": tenantId };
       const course = await createCourse(server, managerHeaders);
 
+      // Any signed-in employee may call this route, but a learner only sees a PUBLISHED course:
+      // a draft looks exactly like a course that doesn't exist.
       const noPermHeaders = { "x-test-user-id": noPermId, "x-test-tenant-id": tenantId };
-      const response = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers: noPermHeaders });
-      expect(response.statusCode).toBe(403);
+      const draft = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers: noPermHeaders });
+      expect(draft.statusCode).toBe(404);
+
+      await server.inject({ method: "PATCH", url: `/tenant/courses/${course.id}`, headers: managerHeaders, payload: { status: "active" } });
+      const published = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers: noPermHeaders });
+      expect(published.statusCode).toBe(200);
     } finally {
       await server.close();
     }

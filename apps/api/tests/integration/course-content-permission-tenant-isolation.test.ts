@@ -64,7 +64,8 @@ describe("course content: tenant isolation and permission gating (SC-003/SC-004)
 
       // GET curriculum
       expect((await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers: otherHeaders })).statusCode).toBe(404);
-      expect((await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers: noPermHeaders })).statusCode).toBe(403);
+      // Reading is open to any signed-in employee, but a learner never sees a draft course (404, same as absent).
+      expect((await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers: noPermHeaders })).statusCode).toBe(404);
 
       // POST module
       expect((await server.inject({ method: "POST", url: `/tenant/courses/${course.id}/modules`, headers: otherHeaders, payload: { title: "X" } })).statusCode).toBe(404);

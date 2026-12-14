@@ -1,5 +1,8 @@
 import type { FastifyPluginAsync } from "fastify";
 import { resolveTenantBySubdomain } from "./resolve-tenant";
+import { authCodeConfig } from "../tenant-auth/auth-config";
+import { isChannelAvailable } from "../messaging/registry";
+import type { MessageChannel } from "../messaging/types";
 
 /** contracts/tenant-routing-resolve-api.md — public, unauthenticated (not tenant-confidential data,
  * spec 004). Called server-to-server by apps/web/middleware.ts, never through the browser-facing
@@ -23,6 +26,11 @@ const tenantRoutingRoutes: FastifyPluginAsync = async (fastify) => {
           state: result.state,
           tenantName: result.tenantName,
           enabledAuthMethods: result.enabledAuthMethods,
+          // Only a channel that can really deliver right now — the login page hides phone-code sign-in otherwise,
+          // so a user is never offered a code that can't arrive. (Public, like enabledAuthMethods.)
+          phoneCodeChannel:
+            result.phoneCodeChannel && isChannelAvailable(result.phoneCodeChannel as MessageChannel) ? result.phoneCodeChannel : null,
+          codeLoginAvailable: authCodeConfig.hmacSecret() !== null,
         },
       });
     },

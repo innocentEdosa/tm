@@ -43,7 +43,10 @@ type CourseRow = typeof courses.$inferSelect;
  * others being still in the future doesn't hide the course. The "no assignment rows at all"
  * backward-compat branch is deliberately exempt from this — there's no row to carry a start date. */
 export function buildAssignmentVisibilityCondition(userId: string) {
-  return sql`(
+  // A learner only ever sees a PUBLISHED (`active`) course: a draft is work in progress and must not leak to
+  // employees through any learner-facing route, whatever its assignments say. Managers (`course.manage`)
+  // bypass this whole condition in the editor, so they still see drafts there.
+  return sql`${courses.status} = 'active' AND (
     NOT EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.course_id = ${courses.id})
     OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.course_id = ${courses.id} AND ca.assignee_type = 'all' AND (ca.deadline IS NULL OR ca.deadline <= CURRENT_DATE))
     OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.course_id = ${courses.id} AND ca.assignee_type = 'user' AND ca.user_id = ${userId} AND (ca.deadline IS NULL OR ca.deadline <= CURRENT_DATE))

@@ -1,9 +1,12 @@
 "use client";
 
+import PhoneInput from "@/app/_shared/sign-in/phone-input";
 import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import SignInPhoneCard from "./sign-in-phone-card";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { ArrowLeft, Mail, Phone, MapPin, Link2, AtSign, Camera, ChevronDown, LogOut, Shield, Building2, Pencil, ImagePlus, Info } from "lucide-react";
 import {
   Card,
@@ -40,6 +43,8 @@ interface ProfileData {
   fullName: string;
   email: string;
   avatarUrl: string | null;
+  phone?: string | null;
+  phoneVerified?: boolean;
   roleName: string;
   departmentName: string | null;
   accountStatus: "invited" | "active";
@@ -378,6 +383,26 @@ export default function UserProfileClient({ subdomain, userId, viewerId, isSelf,
             <div className="flex flex-col gap-3">
               <ContactRow icon={<Mail className="h-4 w-4" />} label="Email" value={profile.email} />
               {phone && <ContactRow icon={<Phone className="h-4 w-4" />} label={fieldLabel("phone_number", "Phone Number")} value={phone} />}
+              {isSelf ? (
+                <SignInPhoneCard
+                  subdomain={subdomain}
+                  phone={profile.phone ?? null}
+                  verified={profile.phoneVerified ?? false}
+                  suggestedPhone={(() => {
+                    const parsed = phone ? parsePhoneNumberFromString(phone) : undefined;
+                    return parsed?.isValid() ? parsed.number : null;
+                  })()}
+                  onChanged={() => queryClient.invalidateQueries({ queryKey: ["user-profile", userId, subdomain] })}
+                />
+              ) : (
+                profile.phone && (
+                  <ContactRow
+                    icon={<Phone className="h-4 w-4" />}
+                    label="Sign-in phone number"
+                    value={`${profile.phone} (${profile.phoneVerified ? "verified" : "not verified"})`}
+                  />
+                )
+              )}
               {address && <ContactRow icon={<MapPin className="h-4 w-4" />} label={fieldLabel("address", "Address")} value={address} />}
             </div>
           </div>
@@ -555,7 +580,7 @@ export default function UserProfileClient({ subdomain, userId, viewerId, isSelf,
             <p className="text-caption">Click the icon to change your picture</p>
           </div>
 
-          <Input label="Phone Number" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} placeholder="Phone number" />
+          <PhoneInput id="profile-phone" label="Phone Number" optional value={editPhone} onChange={setEditPhone} emitRaw />
           <Input label="Address" value={editAddress} onChange={(e) => setEditAddress(e.target.value)} placeholder="Address" />
           <Input label="LinkedIn" value={editLinkedin} onChange={(e) => setEditLinkedin(e.target.value)} placeholder="LinkedIn handle or URL" />
 

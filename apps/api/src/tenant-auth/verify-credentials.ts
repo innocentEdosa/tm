@@ -37,10 +37,28 @@ export async function verifyTenantCredentials(
   email: string,
   password: string,
 ): Promise<CredentialOutcome> {
+  return verifyTenantCredentialsBy(client, tenantId, { type: "email", value: email }, password);
+}
+
+/**
+ * Same checks, for either identifier. A phone number only identifies an account once VERIFIED
+ * (`phone_verified_at`) — an admin-typed, unconfirmed number never signs anyone in. An unverified or
+ * unknown number takes the exact "unknown account" path (dummy hash, `invalid`).
+ */
+export async function verifyTenantCredentialsBy(
+  client: PoolClient,
+  tenantId: string,
+  identifier: { type: "email" | "phone"; value: string },
+  password: string,
+): Promise<CredentialOutcome> {
+  const lookup =
+    identifier.type === "email"
+      ? `WHERE tenant_id = $1 AND email = $2`
+      : `WHERE tenant_id = $1 AND phone = $2 AND phone_verified_at IS NOT NULL`;
   const result = await client.query<AuthenticatedUserRow>(
     `SELECT id, email, password_hash, must_change_password, otp_expires_at, failed_login_count, locked_until, archived_at
-     FROM users WHERE tenant_id = $1 AND email = $2`,
-    [tenantId, email],
+     FROM users ${lookup}`,
+    [tenantId, identifier.value],
   );
   const account = result.rows[0];
 

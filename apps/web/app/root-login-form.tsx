@@ -2,56 +2,59 @@
 
 // Client Component — the root-domain homepage's login form. Unlike tenant/tenant-login-form.tsx,
 // the subdomain isn't known from the host (we're on the root domain), so the user types it. A
-// successful submit never sets a cookie here (mint-only — see /tenant-auth/login-handoff); it gets
-// a short-lived handoff token back and does a full-page navigation to the tenant subdomain, where
-// /auth/handoff redeems it for the real session cookie (that cookie is deliberately host-only, so
-// it can only ever be set once the browser is actually on that subdomain).
-import { useState } from "react";
-import { Button, Input } from "@tm/ui";
+// successful submit never sets a cookie here (mint-only — see /tenant-auth/login-handoff and
+// /tenant-auth/login-code/verify-handoff); it gets a short-lived handoff token back and does a full-page
+// navigation to the tenant subdomain, where /auth/handoff redeems it for the real session cookie (that
+// cookie is deliberately host-only, so it can only ever be set once the browser is actually on that
+// subdomain). Once a workspace is typed, the sign-in methods it actually offers are looked up so the same
+// shared panel the tenant page uses renders only those; until then (or if the lookup fails) it falls back
+// to the original email + password form.
+import { useEffect, useMemo, useState } from "react";
+import { Input } from "@tm/ui";
+import SignInPanel, { type SignInSuccess } from "@/app/_shared/sign-in/sign-in-panel";
+import { resolveSignInOptions, type SignInOptions } from "@/app/_shared/sign-in/sign-in-options";
 
-const API_BASE = "/tenant-api/tenant-auth";
+const DEFAULT_OPTIONS: SignInOptions = { emailPassword: true, emailCode: false, phonePassword: false, phoneCode: false };
 
 export default function RootLoginForm() {
   const [workspace, setWorkspace] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const [errorMessage, setErrorMessage] = useState("");
+  const [options, setOptions] = useState<SignInOptions>(DEFAULT_OPTIONS);
+  const normalizedWorkspace = useMemo(() => workspace.trim().toLowerCase(), [workspace]);
 
-  async function handleSubmit(event: React.FormEvent) {
-    event.preventDefault();
-    setStatus("loading");
-    setErrorMessage("");
-
-    const normalizedWorkspace = workspace.trim().toLowerCase();
-
-    try {
-      const res = await fetch(`${API_BASE}/login-handoff?subdomain=${encodeURIComponent(normalizedWorkspace)}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-
-      const json = (await res.json().catch(() => null)) as
-        | { data?: { token?: string }; message?: string }
-        | null;
-
-      if (res.status === 200 && json?.data?.token) {
-        const { protocol, hostname, port } = window.location;
-        const portSuffix = port ? `:${port}` : "";
-        window.location.href = `${protocol}//${normalizedWorkspace}.${hostname}${portSuffix}/auth/handoff?token=${encodeURIComponent(json.data.token)}`;
-        return;
-      }
-      if (res.status === 429) {
-        setErrorMessage(json?.message ?? "Too many failed attempts. Try again later.");
-      } else {
-        setErrorMessage(json?.message ?? "Invalid workspace, email, or password.");
-      }
-      setStatus("error");
-    } catch {
-      setErrorMessage("Couldn't reach the login service. Try again.");
-      setStatus("error");
+  useEffect(() => {
+    if (!normalizedWorkspace) {
+      setOptions(DEFAULT_OPTIONS);
+      return;
     }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/tenant-api/tenant-auth/login-options?subdomain=${encodeURIComponent(normalizedWorkspace)}`, {
+          signal: controller.signal,
+        });
+        const json = (await res.json().catch(() => null)) as {
+          data?: { enabledAuthMethods?: string[]; phoneCodeChannel?: string | null; codeLoginAvailable?: boolean };
+        } | null;
+        if (res.status === 200 && json?.data) {
+          setOptions(resolveSignInOptions(json.data.enabledAuthMethods ?? [], json.data.phoneCodeChannel, json.data.codeLoginAvailable));
+        } else {
+          setOptions(DEFAULT_OPTIONS);
+        }
+      } catch {
+        if (!controller.signal.aborted) setOptions(DEFAULT_OPTIONS);
+      }
+    }, 400);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [normalizedWorkspace]);
+
+  function handleSuccess(result: SignInSuccess) {
+    if (!result.token) return;
+    const { protocol, hostname, port } = window.location;
+    const portSuffix = port ? `:${port}` : "";
+    window.location.href = `${protocol}//${normalizedWorkspace}.${hostname}${portSuffix}/auth/handoff?token=${encodeURIComponent(result.token)}`;
   }
 
   return (
@@ -59,13 +62,7 @@ export default function RootLoginForm() {
       <h2 className="text-h2">Sign in</h2>
       <p className="mt-1 text-body">Log in to your organization&apos;s workspace.</p>
 
-      {status === "error" && (
-        <div role="alert" className="banner-error mt-4">
-          {errorMessage}
-        </div>
-      )}
-
-      <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
+      <div className="mt-5">
         <Input
           label="Workspace"
           id="workspace"
@@ -77,30 +74,10 @@ export default function RootLoginForm() {
           value={workspace}
           onChange={(e) => setWorkspace(e.target.value)}
         />
-        <Input
-          label="Email"
-          id="email"
-          name="email"
-          type="email"
-          autoComplete="username"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-        <Input
-          label="Password"
-          id="password"
-          name="password"
-          type="password"
-          autoComplete="current-password"
-          required
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        <Button type="submit" className="w-full" isLoading={status === "loading"}>
-          Log in
-        </Button>
-      </form>
+      </div>
+
+      {/* Keyed on the workspace so switching workspaces never carries a half-finished code step across. */}
+      <SignInPanel key={normalizedWorkspace} subdomain={normalizedWorkspace} mode="handoff" options={options} onSuccess={handleSuccess} />
     </div>
   );
 }

@@ -4,11 +4,11 @@
 // next.config.ts's /tenant-api/* rewrite proxy (relative path), never API_ORIGIN directly, so the
 // tm_tenant_session cookie stays same-origin from the browser's point of view (mirrors the Super
 // Admin cookie fix — see next.config.ts).
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Button, Input } from "@tm/ui";
-
-const API_BASE = "/tenant-api/tenant-auth";
+import { Button } from "@tm/ui";
+import SignInPanel, { type SignInSuccess } from "@/app/_shared/sign-in/sign-in-panel";
+import { hasAnyFirstPartyOption, resolveSignInOptions } from "@/app/_shared/sign-in/sign-in-options";
 
 const SSO_LABELS: Record<string, string> = {
   microsoft: "Microsoft",
@@ -20,53 +20,28 @@ export default function TenantLoginForm({
   subdomain,
   tenantName,
   enabledAuthMethods,
+  phoneCodeChannel = null,
+  codeLoginAvailable = false,
 }: {
   subdomain: string;
   tenantName: string;
   enabledAuthMethods: string[];
+  phoneCodeChannel?: string | null;
+  codeLoginAvailable?: boolean;
 }) {
   const router = useRouter();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const [errorMessage, setErrorMessage] = useState("");
   const [ssoNotice, setSsoNotice] = useState<string | null>(null);
 
-  const showEmailPassword = enabledAuthMethods.includes("email_password");
-  const ssoMethods = enabledAuthMethods.filter((m) => m !== "email_password");
+  const options = useMemo(
+    () => resolveSignInOptions(enabledAuthMethods, phoneCodeChannel, codeLoginAvailable),
+    [enabledAuthMethods, phoneCodeChannel, codeLoginAvailable],
+  );
+  const showPanel = hasAnyFirstPartyOption(options);
+  const ssoMethods = enabledAuthMethods.filter((m) => m in SSO_LABELS);
 
-  async function handleSubmit(event: React.FormEvent) {
-    event.preventDefault();
-    setStatus("loading");
-    setErrorMessage("");
-
-    try {
-      const res = await fetch(`${API_BASE}/login?subdomain=${encodeURIComponent(subdomain)}`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-
-      const json = (await res.json().catch(() => null)) as
-        | { data?: { mustChangePassword?: boolean }; message?: string }
-        | null;
-
-      if (res.status === 200) {
-        router.push(json?.data?.mustChangePassword ? "/set-password" : "/dashboard");
-        router.refresh();
-        return;
-      }
-      if (res.status === 429) {
-        setErrorMessage(json?.message ?? "Too many failed attempts. Try again later.");
-      } else {
-        setErrorMessage(json?.message ?? "Invalid email or password.");
-      }
-      setStatus("error");
-    } catch {
-      setErrorMessage("Couldn't reach the login service. Try again.");
-      setStatus("error");
-    }
+  function handleSuccess(result: SignInSuccess) {
+    router.push(result.mustChangePassword ? "/set-password" : "/dashboard");
+    router.refresh();
   }
 
   return (
@@ -100,49 +75,9 @@ export default function TenantLoginForm({
           </h1>
           <p className="mt-1 text-sm text-slate-600">Sign in to your workspace.</p>
 
-          {status === "error" && (
-            <div role="alert" className="banner-error mt-6">
-              {errorMessage}
-            </div>
-          )}
+          {showPanel && <SignInPanel subdomain={subdomain} mode="session" options={options} onSuccess={handleSuccess} />}
 
-          {showEmailPassword && (
-            <form className="mt-6 space-y-5" onSubmit={handleSubmit}>
-              <Input
-                label="Email"
-                id="email"
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-              <div>
-                <Input
-                  label="Password"
-                  id="password"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-                <a
-                  href="/forgot-password"
-                  className="mt-1.5 inline-block text-sm font-medium text-cta hover:text-cta-hover"
-                >
-                  Forgot password?
-                </a>
-              </div>
-              <Button type="submit" className="w-full" isLoading={status === "loading"}>
-                Log in
-              </Button>
-            </form>
-          )}
-
-          {showEmailPassword && ssoMethods.length > 0 && (
+          {showPanel && ssoMethods.length > 0 && (
             <div className="divider-with-label my-6">
               <span>or</span>
             </div>
@@ -169,7 +104,7 @@ export default function TenantLoginForm({
             </div>
           )}
 
-          {!showEmailPassword && ssoMethods.length === 0 && (
+          {!showPanel && ssoMethods.length === 0 && (
             <p className="banner-error mt-6">
               No login method is currently configured for this workspace. Contact your administrator.
             </p>

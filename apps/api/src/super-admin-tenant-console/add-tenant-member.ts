@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { users } from "../db/schema/users";
 import { roles, userRoles } from "../db/schema/roles";
@@ -97,13 +97,14 @@ export async function addTenantMember(
         tenantId,
         fullName: input.fullName,
         email: input.email.trim().toLowerCase(),
+        emailVerifiedAt: null, // verified when they sign in with the emailed one-time password and set a password
         passwordHash: await hashPassword(oneTimePassword),
         mustChangePassword: true,
         otpExpiresAt: otpExpiryFromNow(),
         departmentId: input.departmentId ?? null,
         invitedBy: null,
       })
-      .returning({ id: users.id, email: users.email });
+      .returning({ id: users.id, email: sql<string>`${users.email}` });
   } catch (err) {
     if (pgErrorCode(err) === "23505") {
       throw new EmailConflictError(`Email already in use at tenant ${tenantId}`);

@@ -57,9 +57,9 @@ describe("ZeptoMailSender (contracts/zeptomail-api.md, data-model.md)", () => {
 
       await new ZeptoMailSender().send({
         to: "jordan.lee@acme.example",
-        subject: "Set up your TM account",
-        text: "Welcome to TM.",
-        html: "<p>Welcome to TM.</p>",
+        subject: "Set up your GlacierHCM account",
+        text: "Welcome to GlacierHCM.",
+        html: "<p>Welcome to GlacierHCM.</p>",
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -80,9 +80,9 @@ describe("ZeptoMailSender (contracts/zeptomail-api.md, data-model.md)", () => {
             },
           },
         ],
-        subject: "Set up your TM account",
-        textbody: "Welcome to TM.",
-        htmlbody: "<p>Welcome to TM.</p>",
+        subject: "Set up your GlacierHCM account",
+        textbody: "Welcome to GlacierHCM.",
+        htmlbody: "<p>Welcome to GlacierHCM.</p>",
       });
     });
 

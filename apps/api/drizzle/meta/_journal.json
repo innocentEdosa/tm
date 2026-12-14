@@ -1421,6 +1421,41 @@
       "when": 1795594711775,
       "tag": "0202_ai_course_draft_cover",
       "breakpoints": true
+    },
+    {
+      "idx": 203,
+      "version": "7",
+      "when": 1797115863950,
+      "tag": "0203_phone_and_code_login",
+      "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1797115864950,
+      "tag": "0204_rls_login_codes_auth_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1797115865950,
+      "tag": "0205_lock_login_codes_auth_events_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "7",
+      "when": 1797115866950,
+      "tag": "0206_optional_email_member_invite_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1797115867950,
+      "tag": "0207_login_codes_email_verify_purpose",
+      "breakpoints": true
     }
   ]
 }

@@ -11,7 +11,10 @@ export type TenantSession =
       authenticated: true;
       mustChangePassword: false;
       id: string;
-      email: string;
+      /** Null for a phone-only member who hasn't added one yet. */
+      email: string | null;
+      /** True only once the member has proven they own `email` (code, or the emailed one-time password). */
+      emailVerified: boolean;
       fullName: string;
       avatarUrl: string | null;
       roleName: string | null;
@@ -52,7 +55,8 @@ export const getTenantSession = cache(async (subdomain: string): Promise<TenantS
   const body = (await res.json()) as {
     data: {
       id: string;
-      email: string;
+      email: string | null;
+      emailVerified: boolean;
       fullName: string;
       avatarUrl: string | null;
       mustChangePassword: boolean;
@@ -70,6 +74,7 @@ export const getTenantSession = cache(async (subdomain: string): Promise<TenantS
     mustChangePassword: false,
     id: body.data.id,
     email: body.data.email,
+    emailVerified: body.data.emailVerified,
     fullName: body.data.fullName,
     avatarUrl: body.data.avatarUrl,
     roleName: body.data.roleName,

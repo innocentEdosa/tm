@@ -111,7 +111,7 @@ describe("edit, reorder, and move (spec US4, FR-006/FR-007/FR-008/FR-011)", () =
       expect(reorderModules.statusCode).toBe(200);
 
       const curriculum = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      expect(curriculum.json().data.map((m: { title: string }) => m.title)).toEqual(["C", "A", "B"]);
+      expect(curriculum.json().data.modules.map((m: { title: string }) => m.title)).toEqual(["C", "A", "B"]);
 
       const item1 = await createItem(server, headers, modA.id, "1");
       const item2 = await createItem(server, headers, modA.id, "2");
@@ -125,7 +125,7 @@ describe("edit, reorder, and move (spec US4, FR-006/FR-007/FR-008/FR-011)", () =
       expect(reorderItems.statusCode).toBe(200);
 
       const curriculum2 = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      const modAResult = curriculum2.json().data.find((m: { title: string }) => m.title === "A");
+      const modAResult = curriculum2.json().data.modules.find((m: { title: string }) => m.title === "A");
       expect(modAResult.contentItems.map((i: { title: string }) => i.title)).toEqual(["2", "1"]);
     } finally {
       await server.close();
@@ -176,7 +176,7 @@ describe("edit, reorder, and move (spec US4, FR-006/FR-007/FR-008/FR-011)", () =
       expect(move.statusCode).toBe(200);
 
       const curriculum = await server.inject({ method: "GET", url: `/tenant/courses/${course.id}/curriculum`, headers });
-      const data = curriculum.json().data;
+      const data = curriculum.json().data.modules;
       const resultModA = data.find((m: { title: string }) => m.title === "A");
       const resultModB = data.find((m: { title: string }) => m.title === "B");
       expect(resultModA.contentItems).toHaveLength(0);

@@ -1,5 +1,6 @@
 "use client";
 
+import { parsePhoneNumberFromString } from "libphonenumber-js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Papa from "papaparse";
 import { CheckCircle2, FileUp, XCircle } from "lucide-react";
@@ -21,7 +22,7 @@ const MAX_ROWS = 500;
 const CSV_ACCEPT = ".csv";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-type SystemTarget = "fullName" | "email" | "roleName" | "departmentName";
+type SystemTarget = "fullName" | "email" | "roleName" | "departmentName" | "phone";
 type MappingTarget = SystemTarget | `custom:${string}` | "skip";
 type Step = "upload" | "map" | "preview" | "importing" | "results";
 
@@ -44,6 +45,8 @@ interface MappedRow {
   email: string;
   roleName: string;
   departmentName: string;
+  /** Optional sign-in phone, normalized to E.164; imported unverified. */
+  phone: string;
   customFieldValues: Record<string, unknown>;
   errors: string[];
 }
@@ -56,6 +59,7 @@ function guessMapping(header: string, customFields: BulkImportCustomField[]): Ma
   if (!h) return "skip";
   if (h === "full name" || h === "fullname" || h === "name" || h.includes("full name")) return "fullName";
   if (h.includes("email")) return "email";
+  if (h.includes("phone") || h.includes("mobile")) return "phone";
   if (h === "role" || h.includes("role")) return "roleName";
   if (h === "department" || h.includes("department") || h.includes("dept")) return "departmentName";
   const customMatch = customFields.find((f) => {
@@ -76,6 +80,8 @@ function guessMapping(header: string, customFields: BulkImportCustomField[]): Ma
 export interface BulkImportApi {
   start: (rows: StartBulkImportRow[]) => Promise<{ jobId: string }>;
   poll: (jobId: string, onUpdate?: (job: BulkImportJob) => void) => Promise<BulkImportJob>;
+  /** Optional: whether invitation texts can be sent right now (callers that can't tell omit it). */
+  smsAvailable?: () => Promise<boolean>;
 }
 
 /**
@@ -147,7 +153,7 @@ export default function BulkImportModal({
   }
 
   function downloadTemplate() {
-    const header = ["Full name", "Email", "Role", "Department", ...tenantCustomFields.map((f) => f.label)];
+    const header = ["Full name", "Email", "Phone (with country code)", "Role", "Department", ...tenantCustomFields.map((f) => f.label)];
     downloadCsv("team-import-template.csv", header, []);
   }
 
@@ -211,7 +217,8 @@ export default function BulkImportModal({
     return byTarget;
   }, [mapping]);
 
-  const mappingComplete = !!mappingByTarget.fullName && !!mappingByTarget.email && !!mappingByTarget.roleName;
+  // Every member needs a name, a role, and at least one way to reach them — an email or a phone number.
+  const mappingComplete = !!mappingByTarget.fullName && !!mappingByTarget.roleName && (!!mappingByTarget.email || !!mappingByTarget.phone);
 
   function buildPreview() {
     if (!parsed) return;
@@ -219,9 +226,11 @@ export default function BulkImportModal({
     const built: MappedRow[] = parsed.rows.map((csvRow, index) => {
       const rowNumber = index + 1;
       const fullName = (csvRow[mappingByTarget.fullName] ?? "").trim();
-      const email = (csvRow[mappingByTarget.email] ?? "").trim();
+      const email = mappingByTarget.email ? (csvRow[mappingByTarget.email] ?? "").trim() : "";
       const roleName = (csvRow[mappingByTarget.roleName] ?? "").trim();
       const departmentName = mappingByTarget.departmentName ? (csvRow[mappingByTarget.departmentName] ?? "").trim() : "";
+      const rawPhone = mappingByTarget.phone ? (csvRow[mappingByTarget.phone] ?? "").trim() : "";
+      const parsedPhone = rawPhone ? parsePhoneNumberFromString(rawPhone) : undefined;
 
       const customFieldValues: Record<string, unknown> = {};
       const errors: string[] = [];
@@ -249,9 +258,12 @@ export default function BulkImportModal({
       }
 
       if (!fullName) errors.push("Full name is required");
-      if (!email) errors.push("Email is required");
-      else if (!EMAIL_RE.test(email)) errors.push("Email doesn't look valid");
+      if (!email && !rawPhone) errors.push("Email or phone number is required");
+      else if (email && !EMAIL_RE.test(email)) errors.push("Email doesn't look valid");
       if (!roleName) errors.push("Role is required");
+      if (rawPhone && !(parsedPhone && parsedPhone.isValid())) {
+        errors.push("Phone number must include the country code, e.g. +2348012345678");
+      }
 
       if (email) {
         const lower = email.toLowerCase();
@@ -263,7 +275,7 @@ export default function BulkImportModal({
         }
       }
 
-      return { rowNumber, fullName, email, roleName, departmentName, customFieldValues, errors };
+      return { rowNumber, fullName, email, roleName, departmentName, phone: parsedPhone?.isValid() ? parsedPhone.number : "", customFieldValues, errors };
     });
     setMappedRows(built);
     setStep("preview");
@@ -271,6 +283,20 @@ export default function BulkImportModal({
 
   const validRows = mappedRows.filter((r) => r.errors.length === 0);
   const invalidRows = mappedRows.filter((r) => r.errors.length > 0);
+  // Each imported member with a phone number is texted once (they're all new, so none are verified yet).
+  const smsCount = validRows.filter((r) => r.phone).length;
+  const [smsAvailable, setSmsAvailable] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (step !== "preview" || smsCount === 0 || !api.smsAvailable) return;
+    let cancelled = false;
+    void api.smsAvailable().then((ok) => {
+      if (!cancelled) setSmsAvailable(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, smsCount]);
 
   async function handleImport() {
     const attempt = ++importAttemptRef.current;
@@ -282,9 +308,10 @@ export default function BulkImportModal({
         validRows.map((r) => ({
           rowNumber: r.rowNumber,
           fullName: r.fullName,
-          email: r.email,
+          email: r.email || undefined,
           roleName: r.roleName,
           departmentName: r.departmentName || undefined,
+          phone: r.phone || undefined,
           customFieldValues: Object.keys(r.customFieldValues).length > 0 ? r.customFieldValues : undefined,
         })),
       );
@@ -306,13 +333,13 @@ export default function BulkImportModal({
   const resultByRow = useMemo(() => new Map((results ?? []).map((r) => [r.row, r])), [results]);
   const displayRows = mappedRows.map((r) => {
     if (r.errors.length > 0) {
-      return { rowNumber: r.rowNumber, fullName: r.fullName, email: r.email, status: "skipped" as const, message: r.errors.join("; ") };
+      return { rowNumber: r.rowNumber, fullName: r.fullName, email: r.email || r.phone, status: "skipped" as const, message: r.errors.join("; ") };
     }
     const serverResult = resultByRow.get(r.rowNumber);
     return {
       rowNumber: r.rowNumber,
       fullName: r.fullName,
-      email: r.email,
+      email: r.email || r.phone,
       status: serverResult?.status ?? "error",
       message: serverResult?.message ?? "",
     };
@@ -336,8 +363,8 @@ export default function BulkImportModal({
       {step === "upload" && (
         <div className="flex min-h-[420px] flex-col gap-4">
           <p className="text-sm text-secondary">
-            Upload a CSV with each new member&apos;s full name, email, role, and (optionally) department and custom fields. They&apos;ll each
-            receive an email with a one-time password to get started.
+            Upload a CSV with each new member&apos;s full name, role, and an email or phone number, plus (optionally) department and custom fields.
+            Members with an email get an email with a one-time password; members with a phone number get a text message with a link to verify their number and set a password.
           </p>
           <button type="button" onClick={downloadTemplate} className="cursor-pointer self-start text-sm font-medium text-cta underline">
             Download CSV template
@@ -414,6 +441,7 @@ export default function BulkImportModal({
                             <option value="email">Email</option>
                             <option value="roleName">Role</option>
                             <option value="departmentName">Department</option>
+                            <option value="phone">Sign-in phone number (with country code)</option>
                             {tenantCustomFields.map((f) => (
                               <option key={f.fieldKey} value={`custom:${f.fieldKey}`}>
                                 {f.label}
@@ -427,7 +455,7 @@ export default function BulkImportModal({
                 </tbody>
               </table>
             </div>
-            {!mappingComplete && <p className="mt-3 text-xs text-muted">Full name, Email, and Role must each be mapped to a column before continuing.</p>}
+            {!mappingComplete && <p className="mt-3 text-xs text-muted">Full name and Role must be mapped, plus Email or Sign-in phone number.</p>}
           </div>
           <div className="mt-6 flex justify-end">
             <Button onClick={buildPreview} disabled={!mappingComplete}>
@@ -444,6 +472,17 @@ export default function BulkImportModal({
               {validRows.length} of {mappedRows.length} row{mappedRows.length === 1 ? "" : "s"} will be imported
               {invalidRows.length > 0 ? `; ${invalidRows.length} have errors and will be skipped.` : "."}
             </p>
+            {smsCount > 0 && (
+              <p
+                className={`mb-3 rounded-md border px-3 py-2 text-sm ${
+                  smsAvailable === false ? "border-amber-200 bg-amber-50 text-amber-800" : "border-border bg-slate-50 text-secondary"
+                }`}
+              >
+                {smsAvailable === false
+                  ? `${smsCount} member${smsCount === 1 ? " has" : "s have"} a phone number, but no SMS provider is set up to text them. They'll still be created; you can resend the text later.`
+                  : `${smsCount} text message${smsCount === 1 ? "" : "s"} will be sent when you import (one per member with a phone number). Each is billed by your SMS provider.`}
+              </p>
+            )}
             {importError && <p className="banner-error mb-3">{importError}</p>}
             <div className="max-h-[340px] overflow-y-auto rounded-lg border border-border">
               <div className="table-scroll">
@@ -452,7 +491,7 @@ export default function BulkImportModal({
                   <tr>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Row</th>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Name</th>
-                    <th className="px-3 py-2 text-left font-medium text-slate-600">Email</th>
+                    <th className="px-3 py-2 text-left font-medium text-slate-600">Email / phone</th>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Role</th>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Status</th>
                   </tr>
@@ -462,7 +501,7 @@ export default function BulkImportModal({
                     <tr key={r.rowNumber} className="border-t border-border">
                       <td className="px-3 py-2 text-secondary">{r.rowNumber}</td>
                       <td className="px-3 py-2 text-primary">{r.fullName || "—"}</td>
-                      <td className="px-3 py-2 text-secondary">{r.email || "—"}</td>
+                      <td className="px-3 py-2 text-secondary">{r.email || r.phone || "—"}</td>
                       <td className="px-3 py-2 text-secondary">{r.roleName || "—"}</td>
                       <td className="px-3 py-2">
                         {r.errors.length === 0 ? (
@@ -516,7 +555,7 @@ export default function BulkImportModal({
                   <tr>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Row</th>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Name</th>
-                    <th className="px-3 py-2 text-left font-medium text-slate-600">Email</th>
+                    <th className="px-3 py-2 text-left font-medium text-slate-600">Email / phone</th>
                     <th className="px-3 py-2 text-left font-medium text-slate-600">Result</th>
                   </tr>
                 </thead>

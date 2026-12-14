@@ -15,6 +15,7 @@ import * as storage from "../storage/storage";
 import { resolveTenantStorageFolder } from "../storage/tenant-storage-path";
 import { VIDEO_DOWNLOAD_URL_EXPIRY_SECONDS } from "../storage/multipart-config";
 import type { Db } from "../db/client";
+import { isContentItemVisibleToCaller, isCourseVisibleToCaller } from "../courses/tenant-course-routes";
 
 type FileAttachmentRow = typeof fileAttachments.$inferSelect;
 
@@ -185,6 +186,14 @@ export async function deleteAllAttachmentsForEntity(
  * context of its own. `type`/`status` are also selected so `revertCourseForAttachment` below can
  * decide whether a *courseless* item (a standalone assessment, which has no parent course to revert)
  * needs its own status reverted instead. */
+/** Same rule the curriculum routes apply: a course item follows its course's visibility, a standalone
+ * (courseless) item follows its own assignments. Course managers bypass both. */
+async function canCallerSeeContentItem(tenantDb: Db, userId: string, item: { id: string; courseId: string | null }) {
+  return item.courseId
+    ? isCourseVisibleToCaller(tenantDb, userId, item.courseId)
+    : isContentItemVisibleToCaller(tenantDb, userId, item.id);
+}
+
 export async function resolveContentItem(tenantDb: Db, contentItemId: string) {
   const [item] = await tenantDb
     .select({ id: contentItems.id, courseId: contentItems.courseId, type: contentItems.type, status: contentItems.status })
@@ -635,17 +644,13 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
   // GET /tenant/content-items/:contentItemId/attachments — spec FR-006, contracts §GET list.
   fastify.get<{ Params: { contentItemId: string } }>(
     "/tenant/content-items/:contentItemId/attachments",
-    // "My Learning" is open to any authenticated tenant user; these two routes aren't retrofitted
-    // with a per-course visibility check (unlike curriculum/authors/reviews above) — same known,
-    // pre-existing gap as before this change (a `course.view` holder could already fetch any
-    // attachment's metadata/download URL by id, not just ones on courses assigned to them), just now
-    // reachable by more roles. Left as a bounded, explicitly-noted trade-off rather than retrofitting
-    // full resource-level ACL onto the polymorphic attachments system in this pass.
+    // "My Learning" is open to any authenticated tenant user, so this route applies the same per-course
+    // visibility rule as the curriculum routes: a caller who can't see the course gets a 404.
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { contentItemId } = request.params;
       const item = await resolveContentItem(request.tenantDb, contentItemId);
-      if (!item) {
+      if (!item || !(await canCallerSeeContentItem(request.tenantDb, request.user!.id, item))) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 
@@ -670,17 +675,25 @@ const tenantAttachmentRoutes: FastifyPluginAsync = async (fastify) => {
   // `kind:"link"` row has no object to sign a URL for — its `url` field already is the destination.
   fastify.get<{ Params: { attachmentId: string } }>(
     "/tenant/attachments/:attachmentId/download-url",
-    // "My Learning" is open to any authenticated tenant user; these two routes aren't retrofitted
-    // with a per-course visibility check (unlike curriculum/authors/reviews above) — same known,
-    // pre-existing gap as before this change (a `course.view` holder could already fetch any
-    // attachment's metadata/download URL by id, not just ones on courses assigned to them), just now
-    // reachable by more roles. Left as a bounded, explicitly-noted trade-off rather than retrofitting
-    // full resource-level ACL onto the polymorphic attachments system in this pass.
+    // "My Learning" is open to any authenticated tenant user, so this route applies the same per-course
+    // visibility rule as the curriculum routes: a caller who can't see the course gets a 404.
     { preHandler: [requireTenantUserSession()] },
     async (request, reply) => {
       const { attachmentId } = request.params;
       const [existing] = await request.tenantDb.select().from(fileAttachments).where(eq(fileAttachments.id, attachmentId));
       if (!existing || existing.status !== "ready") {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      // Attachments hang off content items and courses; avatars/author photos are shown tenant-wide.
+      let visible = true;
+      if (existing.entityType === "content_item" || existing.entityType === "content_item_image") {
+        const owner = await resolveContentItem(request.tenantDb, existing.entityId);
+        visible = !!owner && (await canCallerSeeContentItem(request.tenantDb, request.user!.id, owner));
+      } else if (existing.entityType === "course") {
+        visible = await isCourseVisibleToCaller(request.tenantDb, request.user!.id, existing.entityId);
+      }
+      if (!visible) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 

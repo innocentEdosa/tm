@@ -16,13 +16,20 @@ export const tenantAuthMethods = pgTable(
       .notNull()
       .references(() => tenants.id),
     method: text("method").notNull(),
+    /** Delivery channel for `phone_code` (`sms` | `whatsapp`) — the tenant picks exactly one. NULL for every other method. */
+    channel: text("channel"),
     enabledAt: timestamp("enabled_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     unique("tenant_auth_methods_tenant_id_method_unique").on(table.tenantId, table.method),
     check(
       "tenant_auth_methods_method_check",
-      sql`${table.method} IN ('email_password', 'microsoft', 'google_workspace', 'zoho')`,
+      sql`${table.method} IN ('email_password', 'email_code', 'phone_password', 'phone_code', 'microsoft', 'google_workspace', 'zoho')`,
+    ),
+    check("tenant_auth_methods_channel_check", sql`${table.channel} IS NULL OR ${table.channel} IN ('sms', 'whatsapp')`),
+    check(
+      "tenant_auth_methods_phone_code_channel_check",
+      sql`${table.method} <> 'phone_code' OR ${table.channel} IS NOT NULL`,
     ),
   ],
 );

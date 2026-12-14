@@ -17,6 +17,8 @@ export interface TenantRoutingResult {
   tenantName?: string;
   /** Only populated when `state === "valid"` (Tenant Authentication Configuration spec). */
   enabledAuthMethods?: string[];
+  /** Channel configured for `phone_code` (`sms` | `whatsapp`), when that method is enabled. */
+  phoneCodeChannel?: string | null;
 }
 
 /**
@@ -85,8 +87,8 @@ export async function resolveTenantBySubdomain(
         // transaction-local) so this query is normally RLS-scoped, rather than blocked like the
         // nil-UUID pin above would leave it.
         await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenant.id]);
-        const methodsResult = await client.query<{ method: string }>(
-          "SELECT method FROM tenant_auth_methods WHERE tenant_id = $1",
+        const methodsResult = await client.query<{ method: string; channel: string | null }>(
+          "SELECT method, channel FROM tenant_auth_methods WHERE tenant_id = $1",
           [tenant.id],
         );
         await client.query("COMMIT");
@@ -95,6 +97,7 @@ export async function resolveTenantBySubdomain(
           tenantId: tenant.id,
           tenantName: tenant.name,
           enabledAuthMethods: methodsResult.rows.map((r) => r.method),
+          phoneCodeChannel: methodsResult.rows.find((r) => r.method === "phone_code")?.channel ?? null,
         };
       }
       case "suspended":

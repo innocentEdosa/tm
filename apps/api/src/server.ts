@@ -16,6 +16,10 @@ import platformAuthRoutes from "./platform-auth/platform-auth-routes";
 import tenantRoutingRoutes from "./tenant-routing/tenant-routing-routes";
 import tenantUserContext from "./tenant-auth/tenant-user-context";
 import tenantAuthSettingsRoutes from "./tenant-auth/tenant-auth-settings-routes";
+import tenantLoginCodeRoutes from "./tenant-auth/login-code-routes";
+import tenantPhoneRoutes from "./tenant-auth/phone-routes";
+import inviteRoutes from "./tenant-auth/invite-routes";
+import tenantEmailRoutes from "./tenant-auth/email-routes";
 import tenantAuthRoutes from "./tenant-auth/tenant-auth-routes";
 import tenantTeamRoutes from "./tenant-auth/tenant-team-routes";
 import tenantDepartmentRoutes from "./departments/tenant-department-routes";
@@ -72,6 +76,10 @@ export interface BuildServerOptions {
 
 export async function buildServer(options: BuildServerOptions = {}): Promise<FastifyInstance> {
   const server = Fastify({
+    // Honour X-Forwarded-For only when the operator says the API sits behind a trusted proxy (the Next.js
+    // rewrite / Railway / Heroku router) and isn't reachable directly — otherwise a client could spoof it.
+    // Per-IP limits for verification codes are skipped unless this is on (tenant-auth/client-ip.ts).
+    trustProxy: process.env.TRUST_PROXY === "true",
     logger: {
       level: process.env.LOG_LEVEL ?? "info",
     },
@@ -131,6 +139,10 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   await server.register(tenantRoutingRoutes);
   await server.register(tenantAuthSettingsRoutes);
   await server.register(tenantAuthRoutes);
+  await server.register(tenantLoginCodeRoutes);
+  await server.register(tenantPhoneRoutes);
+  await server.register(inviteRoutes);
+  await server.register(tenantEmailRoutes);
   await server.register(tenantTeamRoutes);
   await server.register(tenantDepartmentRoutes);
   await server.register(tenantFormRoutes);

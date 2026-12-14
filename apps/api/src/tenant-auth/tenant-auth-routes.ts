@@ -5,7 +5,11 @@ import { hashPassword } from "../platform-auth/password";
 import { generateSessionToken, hashSessionToken, sessionExpiryFromNow } from "../platform-auth/session";
 import { parseCookie, serializeTenantUserCookie, TENANT_USER_COOKIE_NAME } from "./cookies";
 import { requireTenantUserSession } from "./require-tenant-user-session";
-import { verifyTenantCredentials } from "./verify-credentials";
+import { verifyTenantCredentialsBy } from "./verify-credentials";
+import { getTenantAuthSettings } from "./enabled-methods";
+import { maskIdentifier, normalizePhone } from "./identifier";
+import { recordAuthEvent } from "./record-auth-event";
+import { requestCode } from "./request-code";
 import { sendPasswordResetEmail } from "./mailer";
 import { resolveEffectivePermissions } from "../permissions/effective-permissions";
 import { fileAttachments } from "../db/schema/file-attachments";
@@ -25,7 +29,19 @@ const OTP_EXPIRED_RESPONSE = {
   success: false,
   message: "Your one-time password has expired. Use \"Forgot password\" to set a new one, or ask your administrator to invite you again.",
 };
+const METHOD_NOT_ENABLED = { success: false, message: "This sign-in method isn't enabled for your organization." };
 const GENERIC_INVALID_HANDOFF = { success: false, message: "This login link is invalid or has expired." };
+
+/** Password login accepts either `phone` (E.164, validated) or `email` (the pre-existing, lenient path). A
+ * malformed phone is just "no identifier" → the same generic 401 as any other failed login. */
+function parseLoginIdentifier(body: { email?: string; phone?: string } | undefined) {
+  if (body?.phone) {
+    const value = normalizePhone(body.phone);
+    return value ? { type: "phone" as const, value } : null;
+  }
+  const email = body?.email?.trim().toLowerCase();
+  return email ? { type: "email" as const, value: email } : null;
+}
 
 /** contracts/tenant-auth-api.md. `subdomain` is always a query param, never a body field
  * (research.md §4 addendum) — every route here independently re-resolves it via Spec 4's
@@ -33,13 +49,13 @@ const GENERIC_INVALID_HANDOFF = { success: false, message: "This login link is i
  * BEGIN/COMMIT per request rather than `request.tenantDb`, since these routes are reachable
  * before any session exists (no `request.user` yet for tenant-context.ts to act on). */
 const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
-  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string; password?: string } }>(
+  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string; phone?: string; password?: string } }>(
     "/tenant-auth/login",
     async (request, reply) => {
       const subdomain = request.query.subdomain;
-      const email = request.body?.email?.trim().toLowerCase();
+      const identifier = parseLoginIdentifier(request.body);
       const password = request.body?.password;
-      if (!subdomain || !email || !password) {
+      if (!subdomain || !identifier || !password) {
         return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
       }
 
@@ -54,8 +70,23 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
         await client.query("BEGIN");
         await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
 
-        const outcome = await verifyTenantCredentials(client, tenantId, email, password);
+        // Enforced here, not just hidden in the UI: a disabled method is rejected even when called directly.
+        const settings = await getTenantAuthSettings(client, tenantId);
+        const method = identifier.type === "email" ? "email_password" : "phone_password";
+        if (!settings.methods.includes(method)) {
+          await client.query("COMMIT");
+          return reply.code(403).send(METHOD_NOT_ENABLED);
+        }
+
+        const outcome = await verifyTenantCredentialsBy(client, tenantId, identifier, password);
         if (outcome.outcome !== "success") {
+          await recordAuthEvent(client, request, {
+            tenantId,
+            event: "login_failed",
+            method,
+            identifierMasked: maskIdentifier(identifier.type, identifier.value),
+            detail: outcome.outcome,
+          });
           await client.query("COMMIT");
           switch (outcome.outcome) {
             case "archived":
@@ -78,6 +109,13 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
            VALUES ($1, $2, $3, $4)`,
           [tenantId, outcome.account.id, hashSessionToken(token), sessionExpiryFromNow()],
         );
+        await recordAuthEvent(client, request, {
+          tenantId,
+          userId: outcome.account.id,
+          event: "login_success",
+          method,
+          identifierMasked: maskIdentifier(identifier.type, identifier.value),
+        });
         await client.query("COMMIT");
 
         reply.header("set-cookie", serializeTenantUserCookie(token, 8 * 60 * 60));
@@ -98,13 +136,13 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
-  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string; password?: string } }>(
+  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string; phone?: string; password?: string } }>(
     "/tenant-auth/login-handoff",
     async (request, reply) => {
       const subdomain = request.query.subdomain;
-      const email = request.body?.email?.trim().toLowerCase();
+      const identifier = parseLoginIdentifier(request.body);
       const password = request.body?.password;
-      if (!subdomain || !email || !password) {
+      if (!subdomain || !identifier || !password) {
         return reply.code(401).send(GENERIC_INVALID_CREDENTIALS);
       }
 
@@ -119,8 +157,23 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
         await client.query("BEGIN");
         await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
 
-        const outcome = await verifyTenantCredentials(client, tenantId, email, password);
+        // Enforced here, not just hidden in the UI: a disabled method is rejected even when called directly.
+        const settings = await getTenantAuthSettings(client, tenantId);
+        const method = identifier.type === "email" ? "email_password" : "phone_password";
+        if (!settings.methods.includes(method)) {
+          await client.query("COMMIT");
+          return reply.code(403).send(METHOD_NOT_ENABLED);
+        }
+
+        const outcome = await verifyTenantCredentialsBy(client, tenantId, identifier, password);
         if (outcome.outcome !== "success") {
+          await recordAuthEvent(client, request, {
+            tenantId,
+            event: "login_failed",
+            method,
+            identifierMasked: maskIdentifier(identifier.type, identifier.value),
+            detail: outcome.outcome,
+          });
           await client.query("COMMIT");
           switch (outcome.outcome) {
             case "archived":
@@ -147,6 +200,14 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
            VALUES ($1, $2, $3, $4)`,
           [tenantId, outcome.account.id, hashSessionToken(token), new Date(Date.now() + HANDOFF_TOKEN_VALIDITY_MS)],
         );
+        await recordAuthEvent(client, request, {
+          tenantId,
+          userId: outcome.account.id,
+          event: "login_success",
+          method,
+          identifierMasked: maskIdentifier(identifier.type, identifier.value),
+          detail: "handoff",
+        });
         await client.query("COMMIT");
         return reply.code(200).send({ success: true, data: { token } });
       } catch (err) {
@@ -241,8 +302,8 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
       // request.user.tenantId by this point — never query fastify.pg.pool directly here, which has
       // no app.tenant_id set and would be blocked by RLS (0 rows, not an error).
       const [account] = (
-        await request.tenantDb.execute<{ email: string; full_name: string }>(
-          sql`SELECT email, full_name FROM users WHERE id = ${request.user!.id}`,
+        await request.tenantDb.execute<{ email: string | null; full_name: string; email_verified_at: Date | null }>(
+          sql`SELECT email, full_name, email_verified_at FROM users WHERE id = ${request.user!.id}`,
         )
       ).rows;
 
@@ -314,6 +375,7 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
         data: {
           id: request.user!.id,
           email: account.email,
+          emailVerified: account.email !== null && account.email_verified_at !== null,
           fullName: account.full_name,
           avatarUrl,
           mustChangePassword: request.mustChangePassword,
@@ -356,16 +418,29 @@ const tenantAuthRoutes: FastifyPluginAsync = async (fastify) => {
       const passwordHash = await hashPassword(newPassword);
       await request.tenantDb.execute(
         sql`UPDATE users
-            SET password_hash = ${passwordHash}, must_change_password = false, otp_expires_at = NULL
+            SET password_hash = ${passwordHash}, must_change_password = false, otp_expires_at = NULL,
+                -- They got in with the one-time password emailed to this address, which proves they own it.
+                email_verified_at = CASE WHEN email IS NOT NULL THEN COALESCE(email_verified_at, now()) ELSE email_verified_at END
             WHERE id = ${request.user!.id}`,
       );
       return reply.code(204).send();
     },
   );
 
-  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string } }>(
+  fastify.post<{ Querystring: { subdomain?: string }; Body: { email?: string; phone?: string } }>(
     "/tenant-auth/forgot-password",
     async (request, reply) => {
+      // Phone accounts recover with a code sent to the verified number (no link to click on a phone);
+      // finished by POST /tenant-auth/reset-password-code. Email keeps the existing link flow below.
+      if (request.body?.phone) {
+        return requestCode(fastify, request, reply, {
+          purpose: "password_reset",
+          requiredMethod: () => "phone_password",
+          subdomain: request.query.subdomain,
+          identifierType: "phone",
+          identifier: request.body.phone,
+        });
+      }
       const subdomain = request.query.subdomain;
       const email = request.body?.email?.trim().toLowerCase();
       const GENERIC_OK = { success: true, message: "If that email exists, check your inbox." };
