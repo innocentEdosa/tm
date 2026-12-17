@@ -1,5 +1,6 @@
 "use client";
 
+import { useStudioMode } from "@/lib/studio-mode";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, Loader2, Pencil } from "lucide-react";
@@ -36,6 +37,7 @@ function statusText(status: DraftLessonSummary["status"], approved: boolean, vid
  */
 export default function ContentStage({ subdomain, draft, onRefresh, onEditOutline }: { subdomain: string; draft: CourseDraft; onRefresh: () => Promise<unknown>; onEditOutline: () => void }) {
   const router = useRouter();
+  const { paths, hasAssignments } = useStudioMode();
   const queryClient = useQueryClient();
   const outline = draft.outline!;
   const isVideo = draft.kind === "video";
@@ -289,7 +291,7 @@ export default function ContentStage({ subdomain, draft, onRefresh, onEditOutlin
               onClick={() =>
                 run("create", async () => {
                   const { courseId } = await createCourseFromDraft(subdomain, draft.id);
-                  router.push(`/studio/contents/${courseId}/edit?tab=settings`);
+                  router.push(paths.edit(courseId, hasAssignments ? "settings" : "curriculum"));
                 })
               }
             >

@@ -9,8 +9,9 @@ import { PageHeader, Card, Badge, Modal, Button, Pagination } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { SubdomainProvider, useSubdomain } from "@/lib/subdomain-context";
 import { CourseEditorApiProvider } from "@/lib/course-editor-context";
-import { tenantCourseEditorApi } from "@/lib/course-editor-adapter";
+import { tenantCourseEditorApi, platformCourseEditorApi } from "@/lib/course-editor-adapter";
 import type { Course, CourseCategory, CourseStatus } from "@/lib/course-api-types";
+import { useStudioMode } from "@/lib/studio-mode";
 import CreateCourseMenu from "./create-course-menu";
 
 const STATUS_LABEL: Record<CourseStatus, string> = { active: "Published", draft: "Draft", archived: "Archived" };
@@ -26,7 +27,7 @@ const ROW_ACTIONS_MENU_HEIGHT = 120;
 
 // Mirrors training-needs-client.tsx's own RowActionsMenu exactly (portal-based, click-outside-to-close) —
 // no shared component exists yet for this pattern in this codebase.
-function RowActionsMenu({ onEdit, onPerformance, onDelete }: { onEdit: () => void; onPerformance: () => void; onDelete: () => void }) {
+function RowActionsMenu({ onEdit, onPerformance, onDelete }: { onEdit: () => void; onPerformance: (() => void) | null; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -85,16 +86,18 @@ function RowActionsMenu({ onEdit, onPerformance, onDelete }: { onEdit: () => voi
             >
               Edit
             </button>
-            <button
-              type="button"
-              className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-secondary hover:bg-slate-50 hover:text-primary"
-              onClick={() => {
-                setOpen(false);
-                onPerformance();
-              }}
-            >
-              Performance
-            </button>
+            {onPerformance && (
+              <button
+                type="button"
+                className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-secondary hover:bg-slate-50 hover:text-primary"
+                onClick={() => {
+                  setOpen(false);
+                  onPerformance();
+                }}
+              >
+                Performance
+              </button>
+            )}
             <button
               type="button"
               className="block w-full cursor-pointer px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"
@@ -134,8 +137,17 @@ type SortField = "title" | "createdAt";
 const FETCH_PAGE_SIZE = 200;
 const DISPLAY_PAGE_SIZE = 10;
 
-function CoursesListInner({ canManage }: { canManage: boolean }) {
+interface ListHeading {
+  title: string;
+  subtitle: string;
+  /** Extra buttons beside the create menu (the marketplace adds "Pending Requests"). */
+  actions?: React.ReactNode;
+}
+
+function CoursesListInner({ canManage, heading }: { canManage: boolean; heading: ListHeading }) {
   const subdomain = useSubdomain();
+  const { mode, paths } = useStudioMode();
+  const showUsage = mode === "platform";
   const router = useRouter();
   const queryClient = useQueryClient();
 
@@ -182,6 +194,10 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
       queryClient.invalidateQueries({ queryKey: ["courses", subdomain] });
       setSelectedIds(new Set());
       setBulkDeleteOpen(false);
+    },
+    // The requests run in parallel, so some may have succeeded before one failed — refresh the list either way.
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ["courses", subdomain] });
     },
   });
   const bulkArchiveMutation = useMutation({
@@ -240,8 +256,13 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
   return (
     <main className="px-4 py-6 md:px-8 md:py-8">
       <div className="flex items-start justify-between">
-        <PageHeader title="Contents" subtitle="Create and manage content across your organization" />
-        {canManage && <CreateCourseMenu manualCreateHref="/studio/contents/create" />}
+        <PageHeader title={heading.title} subtitle={heading.subtitle} />
+        {canManage && (
+          <div className="flex items-center gap-2">
+            {heading.actions}
+            <CreateCourseMenu manualCreateHref={paths.create} editorBasePath={paths.list} />
+          </div>
+        )}
       </div>
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
@@ -337,6 +358,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
               <col className="w-[18%]" />
               <col className="w-[12%]" />
               <col className="w-[15%]" />
+              {showUsage && <col className="w-[12%]" />}
               <col className="w-[15%]" />
               {canManage && <col className="w-16" />}
             </colgroup>
@@ -362,6 +384,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                 <th className="px-4 py-2 text-left font-medium text-slate-600">Category</th>
                 <th className="px-4 py-2 text-left font-medium text-slate-600">Modules</th>
                 <th className="px-4 py-2 text-left font-medium text-slate-600">Status</th>
+                {showUsage && <th className="px-4 py-2 text-left font-medium text-slate-600">Used by</th>}
                 <th className="px-4 py-2 text-left">
                   <SortHeader label="Created" active={sortField === "createdAt"} dir={sortDir} onClick={() => toggleSort("createdAt")} />
                 </th>
@@ -378,7 +401,7 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                     // Managers land on the new fullscreen step-based editor ("on edit" — same flow as
                     // creating); a read-only viewer keeps using the old tabbed editor, which is the
                     // only one of the two that renders a readOnly view.
-                    router.push(canManage ? `/studio/contents/${course.id}/edit` : `/studio/contents/${course.id}`);
+                    router.push(canManage ? paths.edit(course.id) : `${paths.list}/${course.id}`);
                   }}
                 >
                   {canManage && (
@@ -404,16 +427,20 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                       )}
                       {/* The course title/name is its own click target, opening the Standard Course
                           Preview — distinct from the rest of the row, which still opens the editor. */}
-                      <button
-                        type="button"
-                        className="min-w-0 cursor-pointer truncate hover:underline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          router.push(`/studio/contents/${course.id}/preview`);
-                        }}
-                      >
-                        {course.title}
-                      </button>
+                      {paths.preview ? (
+                        <button
+                          type="button"
+                          className="min-w-0 cursor-pointer truncate hover:underline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            router.push(paths.preview!(course.id));
+                          }}
+                        >
+                          {course.title}
+                        </button>
+                      ) : (
+                        <span className="min-w-0 truncate">{course.title}</span>
+                      )}
                     </div>
                   </td>
                   <td className="truncate px-4 py-3 text-sm text-secondary">{course.category?.name ?? "Uncategorized"}</td>
@@ -427,13 +454,25 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
                       {course.updateAvailable && <Badge variant="warning">Update available</Badge>}
                     </div>
                   </td>
+                  {showUsage && (
+                    <td className="px-4 py-3 text-sm text-secondary">
+                      {course.tenantsUsing ? (
+                        <Badge variant="accent">
+                          {course.tenantsUsing} tenant{course.tenantsUsing === 1 ? "" : "s"}
+                        </Badge>
+                      ) : (
+                        "Not used"
+                      )}
+                      {!!course.tenantsPending && <div className="mt-1 text-xs text-slate-500">{course.tenantsPending} pending</div>}
+                    </td>
+                  )}
                   <td className="px-4 py-3 text-sm text-secondary">{formatDate(course.createdAt)}</td>
                   {canManage && (
                     <td className="px-4 py-3 text-right text-sm" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end">
                         <RowActionsMenu
-                        onEdit={() => router.push(`/studio/contents/${course.id}/edit`)}
-                        onPerformance={() => router.push(`/studio/contents/${course.id}/performance`)}
+                        onEdit={() => router.push(paths.edit(course.id))}
+                        onPerformance={paths.performance ? () => router.push(paths.performance!(course.id)) : null}
                         onDelete={() => setDeleteTarget(course)}
                       />
                       </div>
@@ -492,12 +531,21 @@ function CoursesListInner({ canManage }: { canManage: boolean }) {
  * Client Component: lists every real course in this tenant's catalog. Table layout mirrors
  * training-needs-client.tsx's established table/RowActionsMenu/Pagination conventions.
  */
-export default function CoursesListClient({ canManage, subdomain }: { canManage: boolean; subdomain: string }) {
-  const api = useMemo(() => tenantCourseEditorApi(subdomain), [subdomain]);
+export default function CoursesListClient({
+  canManage,
+  subdomain,
+  heading = { title: "Contents", subtitle: "Create and manage content across your organization" },
+}: {
+  canManage: boolean;
+  subdomain: string;
+  heading?: ListHeading;
+}) {
+  const { mode } = useStudioMode();
+  const api = useMemo(() => (mode === "platform" ? platformCourseEditorApi() : tenantCourseEditorApi(subdomain)), [mode, subdomain]);
   return (
     <SubdomainProvider subdomain={subdomain}>
       <CourseEditorApiProvider api={api}>
-        <CoursesListInner canManage={canManage} />
+        <CoursesListInner canManage={canManage} heading={heading} />
       </CourseEditorApiProvider>
     </SubdomainProvider>
   );

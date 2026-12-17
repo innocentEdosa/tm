@@ -1,11 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera } from "lucide-react";
 import { Input, Button, Drawer } from "@tm/ui";
 import { tenantFetch, uploadFileToPresignedUrl } from "@/lib/tenant-api-client";
 import { useSubdomain } from "@/lib/subdomain-context";
+import { useStudioMode } from "@/lib/studio-mode";
 import type { CourseAuthor } from "@/lib/course-api-types";
 
 /** "Add Author" drawer (Course Authors sub-section) — name/email/role-or-description/profile-image.
@@ -14,6 +15,15 @@ import type { CourseAuthor } from "@/lib/course-api-types";
 export default function AddAuthorDrawer({ courseId, open, onClose }: { courseId: string; open: boolean; onClose: () => void }) {
   const subdomain = useSubdomain();
   const queryClient = useQueryClient();
+  const { authorSource } = useStudioMode();
+  const isPlatform = authorSource === "platform-admins";
+  // On the marketplace an author is either typed in (name only is enough) or picked from the platform's
+  // own operators; in a tenant, name + email are always required.
+  const platformAdmins = useQuery({
+    queryKey: ["platform-admins", subdomain],
+    queryFn: () => tenantFetch<{ data: { id: string; name: string; email: string }[] }>("/platform-admins", { subdomain }).then((r) => r.data),
+    enabled: open && isPlatform,
+  });
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -95,8 +105,34 @@ export default function AddAuthorDrawer({ courseId, open, onClose }: { courseId:
           <span className="text-xs text-muted">Upload a profile image</span>
         </div>
 
+        {isPlatform && (
+          <div>
+            <label className="field-label" htmlFor="author-platform-admin">
+              Pick a platform admin
+            </label>
+            <select
+              id="author-platform-admin"
+              className="field-input"
+              defaultValue=""
+              onChange={(e) => {
+                const picked = platformAdmins.data?.find((a) => a.id === e.target.value);
+                if (picked) {
+                  setName(picked.name);
+                  setEmail(picked.email);
+                }
+              }}
+            >
+              <option value="">Or type a name below…</option>
+              {(platformAdmins.data ?? []).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} required />
-        <Input label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <Input label={isPlatform ? "Email (optional)" : "Email"} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required={!isPlatform} />
 
         <div>
           <label className="field-label" htmlFor="author-role">

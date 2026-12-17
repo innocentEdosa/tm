@@ -1,7 +1,9 @@
 import type { Pool } from "pg";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
-import { platformCourses, marketplaceSelections } from "../db/schema/platform-courses";
+import { platformCourseMeta, marketplaceSelections } from "../db/schema/platform-courses";
+import { courses } from "../db/schema/courses";
+import { findPlatformWorkspaceId } from "../platform-workspace/workspace";
 import { tenants } from "../db/schema/tenants";
 import { withTenantConnection } from "../db/with-tenant-connection";
 import { listUsersWithPermission } from "../permissions/require-permission";
@@ -26,12 +28,20 @@ export async function recordPlatformCourseChange(
   platformCourseId: string,
   superAdminId: string,
 ): Promise<void> {
-  const [course] = await superAdminDb
-    .update(platformCourses)
-    .set({ version: sql`${platformCourses.version} + 1`, updatedBySuperAdminId: superAdminId, updatedAt: new Date() })
-    .where(eq(platformCourses.id, platformCourseId))
+  // The course lives in the Platform workspace; its marketplace version/flags live in `platform_course_meta`.
+  const [meta] = await superAdminDb
+    .update(platformCourseMeta)
+    .set({ version: sql`${platformCourseMeta.version} + 1`, dirty: false, updatedBySuperAdminId: superAdminId, updatedAt: new Date() })
+    .where(eq(platformCourseMeta.courseId, platformCourseId))
     .returning();
-  if (!course) return;
+  if (!meta) return;
+  const workspaceId = await findPlatformWorkspaceId(pool);
+  if (!workspaceId) return;
+  const [courseRow] = await withTenantConnection(pool, workspaceId, (workspaceDb) =>
+    workspaceDb.select({ title: courses.title }).from(courses).where(eq(courses.id, platformCourseId)),
+  );
+  if (!courseRow) return;
+  const course = { title: courseRow.title, version: meta.version };
 
   const fulfilledSelections = await superAdminDb
     .select()

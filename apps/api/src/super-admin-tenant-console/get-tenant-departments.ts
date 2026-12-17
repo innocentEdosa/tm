@@ -29,7 +29,7 @@ export async function getTenantDepartments(
   db: Db,
   params: { tenantId: string },
 ): Promise<TenantDepartmentRow[]> {
-  const [tenant] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, params.tenantId));
+  const [tenant] = await db.select({ id: tenants.id }).from(tenants).where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
   if (!tenant) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);
   }

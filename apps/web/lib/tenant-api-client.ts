@@ -2,6 +2,21 @@ import type { Attachment } from "./course-api-types";
 
 export const TENANT_API_BASE = "/tenant-api/tenant";
 
+/**
+ * Where `tenantFetch` sends requests. A tenant always talks to `/tenant-api/tenant`; the Super Admin's
+ * marketplace studio points it at the Platform workspace instead (`/platform-api/platform-workspace/tenant`),
+ * which mounts the very same course-authoring routes — so the shared editor components work unchanged in
+ * both places. Set by `StudioModeProvider` (studio-mode.tsx) before any child renders; nothing else
+ * should call this.
+ */
+let activeApiBase = TENANT_API_BASE;
+export function setTenantApiBase(base: string): void {
+  activeApiBase = base;
+}
+export function getTenantApiBase(): string {
+  return activeApiBase;
+}
+
 interface TenantFetchOptions {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
@@ -22,7 +37,7 @@ interface TenantFetchOptions {
  */
 export async function tenantFetch<T>(path: string, { method = "GET", body, subdomain }: TenantFetchOptions): Promise<T> {
   const separator = path.includes("?") ? "&" : "?";
-  const url = `${TENANT_API_BASE}${path}${separator}subdomain=${encodeURIComponent(subdomain)}`;
+  const url = `${activeApiBase}${path}${separator}subdomain=${encodeURIComponent(subdomain)}`;
   const res = await fetch(url, {
     method,
     credentials: "include",

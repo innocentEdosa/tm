@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   bigint,
+  boolean,
   timestamp,
   index,
   uniqueIndex,
@@ -191,7 +192,7 @@ export const marketplaceSelections = pgTable(
       .references(() => tenants.id),
     platformCourseId: uuid("platform_course_id")
       .notNull()
-      .references((): AnyPgColumn => platformCourses.id, { onDelete: "restrict" }),
+      .references((): AnyPgColumn => courses.id, { onDelete: "restrict" }),
     status: text("status").notNull().default("requested"),
     clonedCourseId: uuid("cloned_course_id").references((): AnyPgColumn => courses.id, { onDelete: "set null" }),
     requestedByUserId: uuid("requested_by_user_id")
@@ -225,3 +226,21 @@ export const marketplaceSelections = pgTable(
     ),
   ],
 );
+
+/**
+ * Marketplace-only facts about a course owned by the Platform workspace (migration 0208). The course
+ * itself lives in the ordinary `courses` tables; this row adds the `version` tenants compare their clone
+ * against, and the `dirty` flag the change-tracking triggers set on any write to it. Created lazily
+ * by those triggers, so it exists only for workspace courses.
+ */
+export const platformCourseMeta = pgTable("platform_course_meta", {
+  courseId: uuid("course_id")
+    .primaryKey()
+    .references((): AnyPgColumn => courses.id, { onDelete: "cascade" }),
+  version: integer("version").notNull().default(1),
+  dirty: boolean("dirty").notNull().default(false),
+  createdBySuperAdminId: uuid("created_by_super_admin_id").references(() => superAdmins.id, { onDelete: "set null" }),
+  updatedBySuperAdminId: uuid("updated_by_super_admin_id").references(() => superAdmins.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

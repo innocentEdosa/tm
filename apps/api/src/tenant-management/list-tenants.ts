@@ -1,4 +1,4 @@
-import { desc, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { tenants } from "../db/schema/tenants";
 
@@ -40,13 +40,15 @@ export async function listTenants(
   const pageSize = options.pageSize && options.pageSize > 0 ? options.pageSize : DEFAULT_PAGE_SIZE;
 
   const search = options.search?.trim();
-  const condition = search
+  const searchCondition = search
     ? or(
         ilike(tenants.name, `%${search}%`),
         ilike(tenants.subdomain, `%${search}%`),
         ilike(tenants.primaryContactEmail, `%${search}%`),
       )
     : undefined;
+  // The hidden Platform workspace is never a customer — it must not appear (or be countable) here.
+  const condition = searchCondition ? and(searchCondition, eq(tenants.isPlatformWorkspace, false)) : eq(tenants.isPlatformWorkspace, false);
 
   const rows = await db
     .select({

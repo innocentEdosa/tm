@@ -3,7 +3,6 @@ import { sql } from "drizzle-orm";
 import { tenants } from "./tenants";
 import { courses } from "./courses";
 import { users } from "./users";
-import { platformCourseModules, platformCourseContentItems } from "./platform-courses";
 import { businessObjectives } from "./business-objectives";
 
 /**
@@ -35,7 +34,7 @@ export const courseModules = pgTable(
     // applyPlatformCourseUpdateToTenant match this row to its platform counterpart across edits
     // (research.md §4) instead of matching by title/position, which can both change.
     sourcePlatformCourseModuleId: uuid("source_platform_course_module_id").references(
-      (): AnyPgColumn => platformCourseModules.id,
+      (): AnyPgColumn => courseModules.id,
       { onDelete: "set null" },
     ),
     createdByUserId: uuid("created_by_user_id").references((): AnyPgColumn => users.id, {
@@ -100,7 +99,7 @@ export const contentItems = pgTable(
     // platform edit keeps this same tenant-side row id, existing progress rows keep resolving with
     // zero extra work (research.md §4).
     sourcePlatformCourseContentItemId: uuid("source_platform_course_content_item_id").references(
-      (): AnyPgColumn => platformCourseContentItems.id,
+      (): AnyPgColumn => contentItems.id,
       { onDelete: "set null" },
     ),
     /** Quiz & Assessment Module — an optional link from a `type: "test"` content item to a single

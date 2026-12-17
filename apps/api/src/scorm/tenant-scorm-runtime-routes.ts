@@ -8,6 +8,7 @@ import { scormCmiObjectives, scormCmiInteractions } from "../db/schema/scorm";
 import { users } from "../db/schema/users";
 import { SCORM_LESSON_STATUSES, mapLessonStatusToProgressStatus } from "./lesson-status-mapping";
 import { guessContentType } from "./mime-types";
+import { injectProtectMediaScript } from "./protect-media-script";
 import { parseByteRange, type ByteRange } from "./byte-range";
 import * as storage from "../storage/storage";
 import { resolveTenantStorageFolder } from "../storage/tenant-storage-path";
@@ -197,7 +198,19 @@ const tenantScormRuntimeRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
 
-      reply.header("Content-Type", object.contentType ?? guessContentType(relativePath));
+      const contentType = object.contentType ?? guessContentType(relativePath);
+
+      // A package's HTML pages get our player controls swapped in for any `<video controls>` (see
+      // protect-media-script.ts), so the browser's own download button never reaches a learner. HTML is
+      // small, so it is read whole, modified, and sent with its new length.
+      if (!range && /^text\/html\b/i.test(contentType)) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of object.stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const html = injectProtectMediaScript(Buffer.concat(chunks).toString("utf8"));
+        return reply.header("Content-Type", contentType).header("Accept-Ranges", "bytes").send(html);
+      }
+
+      reply.header("Content-Type", contentType);
       reply.header("Accept-Ranges", "bytes");
       if (range && totalSize !== undefined) {
         reply.code(206).header("Content-Range", `bytes ${range.start}-${range.end}/${totalSize}`).header("Content-Length", range.end - range.start + 1);

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { buildTestServer } from "../helpers/test-server";
-import { seedTenant, seedUser, seedUserWithRole, seedSuperAdminSession } from "../helpers/fixtures";
+import { seedSuperAdminSession } from "../helpers/fixtures";
+import { createWorkspaceCourse, editActiveCourse, patchWorkspaceCourse, seedTenantWithCourseManage, type Headers, type Server } from "../helpers/marketplace-fixtures";
 import { closeTestPool, withTenantDb } from "../helpers/pg";
 import { __setStorageClientForTesting } from "../../src/storage/storage";
 import { RecordingStorageClient } from "../unit/fixtures/recording-storage-client";
@@ -12,37 +13,19 @@ import { ZeptoMailSender } from "../../src/mail/zeptomail-sender";
 import { learnerContentProgress } from "../../src/db/schema/learner-content-progress";
 import { eq } from "drizzle-orm";
 
-type Server = Awaited<ReturnType<typeof buildTestServer>>;
-type Headers = Record<string, string>;
+const WS = "/platform-workspace/tenant";
 
-async function seedTenantWithCourseManage(): Promise<{ headers: Headers; tenantId: string; userId: string }> {
-  const tenantId = randomUUID();
-  await seedTenant(tenantId);
-  const userId = randomUUID();
-  await seedUser(tenantId, userId);
-  await seedUserWithRole(tenantId, userId, ["course.manage"]);
-  return { headers: { "x-test-user-id": userId, "x-test-tenant-id": tenantId }, tenantId, userId };
+async function createActiveCourseWithOneModuleOneItem(server: Server, adminHeaders: Headers) {
+  const course = await createWorkspaceCourse(server, adminHeaders, {
+    durationMinutes: 15,
+    modules: [{ title: "Module 1", items: [{ type: "article", title: "Item 1", payload: { body: "hello" } }] }],
+  });
+  return { courseId: course.courseId, moduleId: course.modules[0].id, itemId: course.modules[0].items[0].id };
 }
 
-async function createActivePlatformCourseWithOneModuleOneItem(server: Server, adminHeaders: Headers) {
-  const created = await server.inject({
-    method: "POST",
-    url: "/admin/platform-courses",
-    headers: adminHeaders,
-    payload: { title: `Course ${randomUUID()}`, categoryName: "Compliance", deliveryMode: "self_paced", duration: { value: 15, unit: "minutes" } },
-  });
-  const courseId = created.json().data.id as string;
-  const module = await server.inject({ method: "POST", url: `/admin/platform-courses/${courseId}/modules`, headers: adminHeaders, payload: { title: "Module 1" } });
-  const moduleId = module.json().data.id as string;
-  const item = await server.inject({
-    method: "POST",
-    url: `/admin/platform-course-modules/${moduleId}/content-items`,
-    headers: adminHeaders,
-    payload: { type: "article", title: "Item 1", payload: { body: "hello" } },
-  });
-  const itemId = item.json().data.id as string;
-  await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { status: "active" } });
-  return { courseId, moduleId, itemId };
+/** Super Admin edits the title of an offered course (a normal workspace edit; it is published by the mount). */
+async function renameCourse(server: Server, adminHeaders: Headers, courseId: string, title: string) {
+  await editActiveCourse(server, adminHeaders, courseId, () => patchWorkspaceCourse(server, adminHeaders, courseId, { title }));
 }
 
 describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file preservation", () => {
@@ -64,13 +47,13 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithOneModuleOneItem(server, adminHeaders);
+      const { courseId } = await createActiveCourseWithOneModuleOneItem(server, adminHeaders);
       await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
 
-      await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { title: "Edit 1" } });
+      await renameCourse(server, adminHeaders, courseId, "Edit 1");
       expect(mail.received).toHaveLength(1);
 
-      await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { title: "Edit 2" } });
+      await renameCourse(server, adminHeaders, courseId, "Edit 2");
       expect(mail.received).toHaveLength(1);
     } finally {
       await server.close();
@@ -84,14 +67,14 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithOneModuleOneItem(server, adminHeaders);
+      const { courseId } = await createActiveCourseWithOneModuleOneItem(server, adminHeaders);
       const select = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
       const tenantCourseId = select.json().data.courseId as string;
 
       const before = await server.inject({ method: "GET", url: `/tenant/courses/${tenantCourseId}`, headers: tenantHeaders });
       expect(before.json().data.updateAvailable).toBe(false);
 
-      await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { title: "New Title" } });
+      await renameCourse(server, adminHeaders, courseId, "New Title");
 
       const after = await server.inject({ method: "GET", url: `/tenant/courses/${tenantCourseId}`, headers: tenantHeaders });
       expect(after.json().data.updateAvailable).toBe(true);
@@ -112,7 +95,7 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
 
     const server = await buildTestServer();
     try {
-      const { courseId, itemId } = await createActivePlatformCourseWithOneModuleOneItem(server, adminHeaders);
+      const { courseId, itemId } = await createActiveCourseWithOneModuleOneItem(server, adminHeaders);
       const select = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
       const tenantCourseId = select.json().data.courseId as string;
 
@@ -132,13 +115,17 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
       });
 
       // Platform source gains a second module/item after the clone.
-      const newModule = await server.inject({ method: "POST", url: `/admin/platform-courses/${courseId}/modules`, headers: adminHeaders, payload: { title: "Module 2" } });
-      const newModuleId = newModule.json().data.id as string;
-      await server.inject({
-        method: "POST",
-        url: `/admin/platform-course-modules/${newModuleId}/content-items`,
-        headers: adminHeaders,
-        payload: { type: "article", title: "Item 2", payload: { body: "world" } },
+      await editActiveCourse(server, adminHeaders, courseId, async () => {
+        const newModule = await server.inject({ method: "POST", url: `${WS}/courses/${courseId}/modules`, headers: adminHeaders, payload: { title: "Module 2" } });
+        const newModuleId = newModule.json().data.id as string;
+        await server.inject({ method: "PATCH", url: `${WS}/modules/${newModuleId}`, headers: adminHeaders, payload: { status: "published" } });
+        const newItem = await server.inject({
+          method: "POST",
+          url: `${WS}/modules/${newModuleId}/content-items`,
+          headers: adminHeaders,
+          payload: { type: "article", title: "Item 2", payload: { body: "world" } },
+        });
+        await server.inject({ method: "PATCH", url: `${WS}/content-items/${newItem.json().data.id}`, headers: adminHeaders, payload: { status: "published" } });
       });
 
       const apply = await server.inject({ method: "POST", url: `/tenant/courses/${tenantCourseId}/marketplace-update/apply`, headers: tenantHeaders });
@@ -170,11 +157,11 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithOneModuleOneItem(server, adminHeaders);
+      const { courseId } = await createActiveCourseWithOneModuleOneItem(server, adminHeaders);
       const select = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
       const tenantCourseId = select.json().data.courseId as string;
 
-      await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { title: "Renamed Upstream" } });
+      await renameCourse(server, adminHeaders, courseId, "Renamed Upstream");
 
       const dismiss = await server.inject({ method: "POST", url: `/tenant/courses/${tenantCourseId}/marketplace-update/dismiss`, headers: tenantHeaders });
       expect(dismiss.statusCode).toBe(200);
@@ -185,7 +172,7 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
       const dismissAgain = await server.inject({ method: "POST", url: `/tenant/courses/${tenantCourseId}/marketplace-update/dismiss`, headers: tenantHeaders });
       expect(dismissAgain.statusCode).toBe(422);
 
-      await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { title: "Renamed Again" } });
+      await renameCourse(server, adminHeaders, courseId, "Renamed Again");
       const after = await server.inject({ method: "GET", url: `/tenant/courses/${tenantCourseId}`, headers: tenantHeaders });
       expect(after.json().data.updateAvailable).toBe(true);
     } finally {
@@ -193,6 +180,7 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
     }
   });
 
+  // The tenant clone's row shares the workspace original's storage_key; deletion checks every tenant (migration 0210).
   it("replacing a course image on a course with a fulfilled selection never deletes the prior R2 object (research.md §3)", async () => {
     const recording = new RecordingStorageClient();
     __setStorageClientForTesting(recording);
@@ -202,29 +190,29 @@ describe("Course Marketplace Updates (spec 032) — notify, apply, dismiss, file
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithOneModuleOneItem(server, adminHeaders);
+      const { courseId } = await createActiveCourseWithOneModuleOneItem(server, adminHeaders);
 
-      const firstUpload = await server.inject({
-        method: "POST",
-        url: `/admin/platform-courses/${courseId}/image`,
-        headers: adminHeaders,
-        payload: { fileName: "first.png", contentType: "image/png", sizeBytes: 100 },
-      });
-      const firstKey = recording.uploadedKeys[0].key;
-      recording.simulateUpload(firstKey, 100);
-      await server.inject({ method: "POST", url: `/admin/platform-file-attachments/${firstUpload.json().data.id}/confirm`, headers: adminHeaders });
+      const uploadImage = async (fileName: string, sizeBytes: number, index: number) => {
+        const upload = await server.inject({
+          method: "POST",
+          url: `${WS}/courses/${courseId}/image`,
+          headers: adminHeaders,
+          payload: { fileName, contentType: "image/png", sizeBytes },
+        });
+        expect(upload.statusCode).toBe(201);
+        const key = recording.uploadedKeys[index].key;
+        recording.simulateUpload(key, sizeBytes);
+        const confirm = await server.inject({ method: "POST", url: `${WS}/attachments/${upload.json().data.id}/confirm`, headers: adminHeaders });
+        expect(confirm.statusCode).toBe(200);
+        return key;
+      };
+      const firstKey = await uploadImage("first.png", 100, 0);
+      await editActiveCourse(server, adminHeaders, courseId, async () => {});
 
       await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
 
-      const secondUpload = await server.inject({
-        method: "POST",
-        url: `/admin/platform-courses/${courseId}/image`,
-        headers: adminHeaders,
-        payload: { fileName: "second.png", contentType: "image/png", sizeBytes: 200 },
-      });
-      const secondKey = recording.uploadedKeys[1].key;
-      recording.simulateUpload(secondKey, 200);
-      await server.inject({ method: "POST", url: `/admin/platform-file-attachments/${secondUpload.json().data.id}/confirm`, headers: adminHeaders });
+      await uploadImage("second.png", 200, 1);
+      await editActiveCourse(server, adminHeaders, courseId, async () => {});
 
       // The first object was never deleted, even though the course now has a fulfilled selection —
       // a tenant that hasn't applied this update yet still points at it.

@@ -82,13 +82,25 @@ export async function abortMultipartIfPending(row: { storageKey: string | null; 
 async function deleteObjectIfUnreferenced(tenantDb: Db, storageKey: string): Promise<void> {
   await tenantDb.execute(sql`select pg_advisory_xact_lock(hashtext(${storageKey}))`);
 
-  const [tenantRef] = await tenantDb
-    .select({ id: fileAttachments.id })
-    .from(fileAttachments)
-    .where(eq(fileAttachments.storageKey, storageKey))
-    .limit(1);
-  if (tenantRef) return;
+  // Any tenant's row still pointing at this key keeps the object alive — including the Platform workspace's
+  // original of a marketplace file, and every other tenant's clone of it. Row-level security hides those rows
+  // from this tenant's connection, so the check temporarily opts into the cross-tenant, read-only
+  // `storage_reference_check` policy (0210) and switches it straight back off.
+  await tenantDb.execute(sql`select set_config('app.storage_gc', 'true', true)`);
+  let referenced: boolean;
+  try {
+    const [anyRef] = await tenantDb
+      .select({ id: fileAttachments.id })
+      .from(fileAttachments)
+      .where(eq(fileAttachments.storageKey, storageKey))
+      .limit(1);
+    referenced = Boolean(anyRef);
+  } finally {
+    await tenantDb.execute(sql`select set_config('app.storage_gc', 'false', true)`);
+  }
+  if (referenced) return;
 
+  // Legacy table, kept for rows from before the marketplace moved into the workspace.
   const [platformRef] = await tenantDb
     .select({ id: platformFileAttachments.id })
     .from(platformFileAttachments)

@@ -1456,6 +1456,27 @@
       "when": 1797115867950,
       "tag": "0207_login_codes_email_verify_purpose",
       "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "7",
+      "when": 1797115868950,
+      "tag": "0208_platform_workspace_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "7",
+      "when": 1797115928950,
+      "tag": "0209_platform_courses_into_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "7",
+      "when": 1797115988950,
+      "tag": "0210_file_attachments_storage_reference_check",
+      "breakpoints": true
     }
   ]
 }

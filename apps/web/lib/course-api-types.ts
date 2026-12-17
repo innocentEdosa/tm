@@ -51,6 +51,9 @@ export interface Course {
    * the tenant hasn't already dismissed that specific version. Always false for a tenant-authored
    * course. */
   updateAvailable: boolean;
+  /** Marketplace list only: tenants that adopted this course / have a request awaiting action. */
+  tenantsUsing?: number;
+  tenantsPending?: number;
   /** Course Assignment Deadlines — the *current caller's own* resolved dates for this course
    * (`YYYY-MM-DD`, or `null` if none applies to them), never course-level properties: a course has no
    * single date, only its assignments do (Course Settings' Assignment tab). `myStartsAt` is when the

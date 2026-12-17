@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { fetchAttachmentDownloadUrl } from "@/lib/attachment-client";
+import { ProtectedVideo } from "./protected-video";
 
 /**
  * Quiz & Assessment Module — renders one question/choice media attachment (image, video, or audio)
@@ -40,7 +41,7 @@ export default function AttachmentMedia({
     return <img src={query.data} alt={alt} className={className} />;
   }
   if (kind === "video") {
-    return <video src={query.data} controls className={className} />;
+    return <ProtectedVideo src={query.data} className={className} />;
   }
-  return <audio src={query.data} controls className={className} />;
+  return <audio src={query.data} controls controlsList="nodownload" onContextMenu={(e) => e.preventDefault()} className={className} />;
 }

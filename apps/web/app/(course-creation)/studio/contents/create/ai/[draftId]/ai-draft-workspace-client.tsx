@@ -1,5 +1,6 @@
 "use client";
 
+import { useStudioMode } from "@/lib/studio-mode";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,7 +14,7 @@ import ContentStage from "./content-stage";
 import { useOutlineEditor } from "./use-outline-editor";
 import { SubdomainProvider } from "@/lib/subdomain-context";
 import { CourseEditorApiProvider } from "@/lib/course-editor-context";
-import { tenantCourseEditorApi } from "@/lib/course-editor-adapter";
+import { tenantCourseEditorApi, platformCourseEditorApi } from "@/lib/course-editor-adapter";
 
 type Tab = "overview" | "objectives" | "curriculum" | "settings";
 const TABS: { id: Tab; label: string }[] = [
@@ -39,7 +40,7 @@ function hasOutline(draft: CourseDraft): boolean {
 /** The Overview tab reuses the manual create page's thumbnail panel and category picker, which read the
  * tenant subdomain and the course-editor API from context — so this page provides the same two. */
 export default function AiDraftWorkspaceClient({ subdomain, draftId }: { subdomain: string; draftId: string }) {
-  const api = tenantCourseEditorApi(subdomain);
+  const api = useStudioMode().mode === "platform" ? platformCourseEditorApi() : tenantCourseEditorApi(subdomain);
   return (
     <SubdomainProvider subdomain={subdomain}>
       <CourseEditorApiProvider api={api}>
@@ -51,6 +52,7 @@ export default function AiDraftWorkspaceClient({ subdomain, draftId }: { subdoma
 
 function AiDraftWorkspace({ subdomain, draftId }: { subdomain: string; draftId: string }) {
   const router = useRouter();
+  const { paths, hasAssignments, mode } = useStudioMode();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab | null>(null);
   const [discarding, setDiscarding] = useState(false);
@@ -69,8 +71,8 @@ function AiDraftWorkspace({ subdomain, draftId }: { subdomain: string; draftId: 
   const draft = query.data;
 
   useEffect(() => {
-    if (draft?.status === "completed" && draft.courseId) router.replace(`/studio/contents/${draft.courseId}/edit?tab=settings`);
-  }, [draft?.status, draft?.courseId, router]);
+    if (draft?.status === "completed" && draft.courseId) router.replace(paths.edit(draft.courseId, hasAssignments ? "settings" : "curriculum"));
+  }, [draft?.status, draft?.courseId, router, paths, hasAssignments]);
 
   function refresh() {
     return queryClient.invalidateQueries({ queryKey });
@@ -81,7 +83,7 @@ function AiDraftWorkspace({ subdomain, draftId }: { subdomain: string; draftId: 
     try {
       await deleteDraft(subdomain, draftId);
       await queryClient.invalidateQueries({ queryKey: ["ai-course-drafts"] });
-      router.push("/studio/contents");
+      router.push(paths.list);
     } catch {
       setDiscarding(false);
     }
@@ -92,7 +94,7 @@ function AiDraftWorkspace({ subdomain, draftId }: { subdomain: string; draftId: 
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-surface p-6 text-center">
         <p className="text-base font-semibold text-primary">This draft couldn&apos;t be opened</p>
         <p className="max-w-md text-sm text-muted">{(query.error as Error).message}. It may have been discarded or belong to someone else.</p>
-        <Button onClick={() => router.push("/studio/contents/create/ai")}>Start a new AI course</Button>
+        <Button onClick={() => router.push(paths.createAi)}>Start a new AI course</Button>
       </div>
     );
   }
@@ -116,9 +118,9 @@ function AiDraftWorkspace({ subdomain, draftId }: { subdomain: string; draftId: 
       <div className="sticky top-0 z-20 shrink-0 border-b border-border bg-white">
         <div className="grid grid-cols-1 items-start lg:grid-cols-[minmax(0,1fr)_minmax(0,72rem)_minmax(0,1fr)]">
           <div className="flex items-center py-4 pl-6">
-            <button type="button" onClick={() => router.push("/studio/contents")} className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-medium text-secondary hover:text-primary">
+            <button type="button" onClick={() => router.push(paths.list)} className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-medium text-secondary hover:text-primary">
               <ChevronLeft className="h-4 w-4" />
-              Courses
+              {mode === "platform" ? "Course Marketplace" : "Courses"}
             </button>
           </div>
 
@@ -195,7 +197,7 @@ function AiDraftWorkspace({ subdomain, draftId }: { subdomain: string; draftId: 
                 await refresh();
               }
             }}
-            onRestart={() => router.push("/studio/contents/create/ai")}
+            onRestart={() => router.push(paths.createAi)}
             canRetry={draft.failedStage === "outline"}
           />
         )}

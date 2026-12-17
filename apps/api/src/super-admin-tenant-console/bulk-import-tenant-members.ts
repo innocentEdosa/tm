@@ -37,7 +37,7 @@ export async function createTenantBulkImportJob(
 ): Promise<{ jobId: string; tenantName: string; tenantSubdomain: string }> {
   const { tenantId, superAdminId, rows } = params;
 
-  const [tenant] = await db.select({ name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
+  const [tenant] = await db.select({ name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(and(eq(tenants.id, tenantId), eq(tenants.isPlatformWorkspace, false)));
   if (!tenant) {
     throw new TenantNotFoundError(`No tenant with id ${tenantId}`);
   }

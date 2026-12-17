@@ -1,5 +1,6 @@
 "use client";
 
+import { useStudioMode } from "@/lib/studio-mode";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
@@ -66,6 +67,7 @@ export default function CreateCourseMenu({
 }) {
   const router = useRouter();
   const api = useCourseEditorApi();
+  const { mode, paths } = useStudioMode();
   const [typeModalOpen, setTypeModalOpen] = useState(false);
   const [selectedType, setSelectedType] = useState<ContentType | null>(null);
   const [courseMethodModalOpen, setCourseMethodModalOpen] = useState(false);
@@ -100,10 +102,10 @@ export default function CreateCourseMenu({
     setSelectedCourseMethod(method);
     setCourseMethodModalOpen(false);
     if (method === "ai") {
-      router.push("/studio/contents/create/ai");
+      router.push(paths.createAi);
     } else if (method === "manual") {
-      if (manualCreateHref) {
-        router.push(manualCreateHref);
+      if (manualCreateHref ?? (mode === "platform" ? paths.create : undefined)) {
+        router.push((manualCreateHref ?? paths.create));
       } else {
         handleCreateManually();
       }
@@ -117,7 +119,7 @@ export default function CreateCourseMenu({
     setCreating(true);
     try {
       const course = await api.createDraftCourse({ title: "Untitled course" });
-      router.push(`${editorBasePath}/${course.id}`);
+      router.push(mode === "platform" ? paths.edit(course.id) : `${editorBasePath}/${course.id}`);
     } catch (err) {
       setCreateError((err as Error).message);
     } finally {
@@ -233,6 +235,7 @@ function ScormQuickCreateModal({
   editorBasePath: string;
 }) {
   const router = useRouter();
+  const { mode, paths } = useStudioMode();
   const api = useCourseEditorApi();
   const [title, setTitle] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
@@ -276,7 +279,7 @@ function ScormQuickCreateModal({
 
       reset();
       onClose();
-      router.push(`${editorBasePath}/${course.id}`);
+      router.push(mode === "platform" ? paths.edit(course.id) : `${editorBasePath}/${course.id}`);
     } catch (err) {
       setError((err as Error).message);
       setProgress(null);

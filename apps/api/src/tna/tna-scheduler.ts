@@ -175,7 +175,7 @@ async function listActiveTenantIds(pool: Pool): Promise<string[]> {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-000000000000', true)");
     await client.query("SELECT set_config('app.is_super_admin', 'true', true)");
-    const result = await client.query<{ id: string }>("SELECT id FROM tenants WHERE status IN ('trial', 'active') AND archived_at IS NULL");
+    const result = await client.query<{ id: string }>("SELECT id FROM tenants WHERE status IN ('trial', 'active') AND archived_at IS NULL AND NOT is_platform_workspace");
     await client.query("COMMIT");
     return result.rows.map((row) => row.id);
   } catch (err) {

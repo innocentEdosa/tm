@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { tenants } from "../db/schema/tenants";
 import { TenantNotFoundError, TenantLockedError } from "./errors";
@@ -18,7 +18,7 @@ export async function archiveTenant(
   const [current] = await db
     .select({ archivedAt: tenants.archivedAt })
     .from(tenants)
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
 
   if (!current) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);
@@ -28,7 +28,7 @@ export async function archiveTenant(
     return { id: params.tenantId, isArchived: true };
   }
 
-  await db.update(tenants).set({ archivedAt: new Date() }).where(eq(tenants.id, params.tenantId));
+  await db.update(tenants).set({ archivedAt: new Date() }).where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
   await revokeTenantSessions(db, params.tenantId);
   await logTenantAction(db, { tenantId: params.tenantId, superAdminId: params.superAdminId, action: "archive" });
 
@@ -43,7 +43,7 @@ export async function reactivateTenant(
   const [current] = await db
     .select({ archivedAt: tenants.archivedAt, deletionRequestedAt: tenants.deletionRequestedAt })
     .from(tenants)
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
 
   if (!current) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);
@@ -55,7 +55,7 @@ export async function reactivateTenant(
     return { id: params.tenantId, isArchived: false };
   }
 
-  await db.update(tenants).set({ archivedAt: null }).where(eq(tenants.id, params.tenantId));
+  await db.update(tenants).set({ archivedAt: null }).where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
   await logTenantAction(db, {
     tenantId: params.tenantId,
     superAdminId: params.superAdminId,

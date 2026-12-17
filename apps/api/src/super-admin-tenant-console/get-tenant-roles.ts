@@ -1,4 +1,4 @@
-import { eq, inArray, ne } from "drizzle-orm";
+import { eq, inArray, ne, and } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { roles, rolePermissions } from "../db/schema/roles";
 import { permissions } from "../db/schema/permissions";
@@ -25,7 +25,7 @@ export interface TenantRoleRow {
  * tenant's counts (research.md §2).
  */
 export async function getTenantRoles(db: Db, params: { tenantId: string }): Promise<TenantRoleRow[]> {
-  const [tenant] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, params.tenantId));
+  const [tenant] = await db.select({ id: tenants.id }).from(tenants).where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
   if (!tenant) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);
   }

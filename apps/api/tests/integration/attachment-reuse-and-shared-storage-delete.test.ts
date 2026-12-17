@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createWorkspaceCourse } from "../helpers/marketplace-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildTestServer } from "../helpers/test-server";
 import { seedTenant, seedUser, seedUserWithRole, seedSuperAdminSession } from "../helpers/fixtures";
@@ -346,37 +347,14 @@ describe("Course Creation File Manager — file reuse + shared-storage-key delet
 
     const server = await buildTestServer();
     try {
-      const platformCourse = await server.inject({
-        method: "POST",
-        url: "/admin/platform-courses",
-        headers: adminHeaders,
-        payload: { title: `Free Course ${randomUUID()}`, categoryName: "Compliance", deliveryMode: "self_paced", duration: { value: 20, unit: "minutes" }, cost: 0 },
+      const created = await createWorkspaceCourse(server, adminHeaders, {
+        cost: 0,
+        storage: recording,
+        modules: [{ items: [{ attachment: { fileName: "handout.pdf", contentType: "application/pdf", sizeBytes: 512 } }] }],
       });
-      const platformCourseId = platformCourse.json().data.id;
-      const platformModule = await server.inject({
-        method: "POST",
-        url: `/admin/platform-courses/${platformCourseId}/modules`,
-        headers: adminHeaders,
-        payload: { title: "Module 1" },
-      });
-      const platformItem = await server.inject({
-        method: "POST",
-        url: `/admin/platform-course-modules/${platformModule.json().data.id}/content-items`,
-        headers: adminHeaders,
-        payload: { type: "article", title: "Item 1", payload: { body: "hello" } },
-      });
-      const platformItemId = platformItem.json().data.id;
-      const platformUpload = await server.inject({
-        method: "POST",
-        url: `/admin/platform-course-content-items/${platformItemId}/attachments`,
-        headers: adminHeaders,
-        payload: { fileName: "handout.pdf", contentType: "application/pdf", sizeBytes: 512 },
-      });
-      const platformAttachmentId = platformUpload.json().data.id;
-      const platformStorageKey = recording.uploadedKeys[recording.uploadedKeys.length - 1].key;
-      recording.simulateUpload(platformStorageKey, 512);
-      await server.inject({ method: "POST", url: `/admin/platform-file-attachments/${platformAttachmentId}/confirm`, headers: adminHeaders });
-      await server.inject({ method: "PATCH", url: `/admin/platform-courses/${platformCourseId}`, headers: adminHeaders, payload: { status: "active" } });
+      const platformCourseId = created.courseId;
+      const platformAttachmentId = created.modules[0]!.items[0]!.attachmentId!;
+      const platformStorageKey = created.modules[0]!.items[0]!.storageKey!;
 
       const select = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${platformCourseId}/select`, headers: tenantHeaders });
       const clonedCourseId = select.json().data.courseId as string;
@@ -388,13 +366,13 @@ describe("Course Creation File Manager — file reuse + shared-storage-key delet
 
       const tenantDelete = await server.inject({ method: "DELETE", url: `/tenant/attachments/${clonedAttachmentId}`, headers: tenantHeaders });
       expect(tenantDelete.statusCode).toBe(200);
-      // The platform's own platform_file_attachments row still references this exact storage key —
+      // The workspace's own file_attachments row still references this exact storage key —
       // deleting the tenant's clone must never take the platform's (or any other tenant's) copy with it.
       expect(recording.deletedKeys).not.toContain(platformStorageKey);
 
       const platformStillDownloadable = await server.inject({
         method: "GET",
-        url: `/admin/platform-file-attachments/${platformAttachmentId}/download-url`,
+        url: `/platform-workspace/tenant/attachments/${platformAttachmentId}/download-url`,
         headers: adminHeaders,
       });
       expect(platformStillDownloadable.statusCode).toBe(200);

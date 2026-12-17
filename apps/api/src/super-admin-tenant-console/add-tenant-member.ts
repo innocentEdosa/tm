@@ -74,7 +74,7 @@ export async function addTenantMember(
 ): Promise<{ id: string; email: string }> {
   const { tenantId, superAdminId, input } = params;
 
-  const [tenant] = await db.select({ id: tenants.id, name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(eq(tenants.id, tenantId));
+  const [tenant] = await db.select({ id: tenants.id, name: tenants.name, subdomain: tenants.subdomain }).from(tenants).where(and(eq(tenants.id, tenantId), eq(tenants.isPlatformWorkspace, false)));
   if (!tenant) {
     throw new TenantNotFoundError(`No tenant with id ${tenantId}`);
   }

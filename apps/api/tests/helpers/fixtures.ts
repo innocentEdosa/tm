@@ -143,7 +143,7 @@ export async function seedGlobalField(
  * §7), so this cannot go through `withTenantDb`/`getTestPool()` like the tenant-scoped helpers
  * above.
  */
-export async function seedSuperAdminSession(): Promise<{ cookieHeader: string }> {
+export async function seedSuperAdminSession(): Promise<{ cookieHeader: string; superAdminId: string }> {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   try {
     const email = `test-super-admin-${randomUUID()}@example.com`;
@@ -160,7 +160,7 @@ export async function seedSuperAdminSession(): Promise<{ cookieHeader: string }>
       [superAdminId, hashSessionToken(token), sessionExpiryFromNow()],
     );
 
-    return { cookieHeader: `${SUPER_ADMIN_COOKIE_NAME}=${token}` };
+    return { cookieHeader: `${SUPER_ADMIN_COOKIE_NAME}=${token}`, superAdminId };
   } finally {
     await pool.end();
   }

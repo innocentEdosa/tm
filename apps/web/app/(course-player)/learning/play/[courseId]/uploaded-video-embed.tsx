@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useSubdomain } from "@/lib/subdomain-context";
+import { ProtectedVideo } from "@/app/_shared/protected-video";
 
 // `/tenant-api/*` needs `subdomain` as an explicit query param to resolve who's logged in
 // (`tenant-user-context.ts`'s own `onRequest` hook) — every other API call in this app goes through a
@@ -36,5 +37,5 @@ export default function UploadedVideoEmbed({ attachmentId, title, onEnded }: { a
     return <div className="flex aspect-video w-full items-center justify-center bg-slate-900 text-sm text-slate-400">Loading…</div>;
   }
 
-  return <video controls src={downloadUrl} onEnded={onEnded} title={title} className="aspect-video w-full bg-black" />;
+  return <ProtectedVideo src={downloadUrl} onEnded={onEnded} title={title} />;
 }

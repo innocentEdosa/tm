@@ -1,5 +1,6 @@
 "use client";
 
+import { useStudioMode } from "@/lib/studio-mode";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -37,6 +38,7 @@ const DRAFT_STATUS_LABEL: Record<string, string> = {
 
 export default function AiQuestionnaireClient({ subdomain, source }: { subdomain: string; source: CourseSource | null }) {
   const router = useRouter();
+  const { paths } = useStudioMode();
   const queryClient = useQueryClient();
   const [stepIndex, setStepIndex] = useState(0);
   const [answers, setAnswers] = useState<AiCourseWizardAnswers>(createDefaultAnswers());
@@ -106,7 +108,7 @@ export default function AiQuestionnaireClient({ subdomain, source }: { subdomain
     try {
       const { id } = await createDraft(subdomain, buildBriefFromAnswers(answers), documentFile);
       await queryClient.invalidateQueries({ queryKey: ["ai-course-drafts"] });
-      router.push(`/studio/contents/create/ai/${id}`);
+      router.push(paths.aiDraft(id));
     } catch (err) {
       setError((err as Error).message);
       setSubmitting(false);
@@ -128,7 +130,7 @@ export default function AiQuestionnaireClient({ subdomain, source }: { subdomain
           <div className="flex items-center py-4 pl-6">
             <button
               type="button"
-              onClick={() => (stepIndex > 0 ? setStepIndex(stepIndex - 1) : router.push("/studio/contents"))}
+              onClick={() => (stepIndex > 0 ? setStepIndex(stepIndex - 1) : router.push(paths.list))}
               className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-medium text-secondary hover:text-primary"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -157,7 +159,7 @@ export default function AiQuestionnaireClient({ subdomain, source }: { subdomain
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => router.push(`/studio/contents/create/ai/${draft.id}`)}>
+                    <Button size="sm" variant="secondary" onClick={() => router.push(paths.aiDraft(draft.id))}>
                       Continue
                     </Button>
                     <button type="button" aria-label={`Discard ${draft.title}`} onClick={() => discard(draft)} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-100 hover:text-red-600">
@@ -199,7 +201,7 @@ export default function AiQuestionnaireClient({ subdomain, source }: { subdomain
           )}
 
           <div className="flex items-center justify-between gap-3">
-            <Button type="button" variant="secondary" onClick={() => router.push("/studio/contents")} disabled={submitting}>
+            <Button type="button" variant="secondary" onClick={() => router.push(paths.list)} disabled={submitting}>
               Cancel
             </Button>
             {isLast ? (

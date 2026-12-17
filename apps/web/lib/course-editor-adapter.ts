@@ -1,5 +1,6 @@
 import { tenantFetch, uploadFileToPresignedUrl } from "@/lib/tenant-api-client";
 import { requestFieldAssist } from "@/lib/ai-field-assist";
+import { PLATFORM_WORKSPACE_SUBDOMAIN } from "@/lib/studio-mode";
 import type {
   Attachment,
   Course,
@@ -13,22 +14,6 @@ import type {
   TenantFile,
   VideoUploadStart,
 } from "@/lib/course-api-types";
-
-const PLATFORM_API_BASE = "/platform-api";
-
-async function platformFetch<T>(path: string, init: { method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(`${PLATFORM_API_BASE}${path}`, {
-    method: init.method ?? "GET",
-    credentials: "include",
-    headers: init.body !== undefined ? { "content-type": "application/json" } : undefined,
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-  });
-  const json = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error((json as { message?: string } | null)?.message ?? `Request to ${path} failed (${res.status})`);
-  }
-  return json as T;
-}
 
 /**
  * Shared save-target for the tenant course editor UI (`information-tab.tsx`, `curriculum-shell.tsx`,
@@ -420,248 +405,20 @@ export function tenantCourseEditorApi(subdomain: string): CourseEditorApi {
   };
 }
 
-/** The platform (Super Admin) implementation — same shape, backed by `platform_courses`/
- * `platform_course_modules`/`platform_course_content_items`/`platform_file_attachments` via
- * `/platform-api` (the same-origin rewrite proxy every Super Admin client fetch must go through). No
- * `subdomain` — platform routes are gated by `requireSuperAdminSession`, not tenant RLS. */
-/** Raw shape `platform-course-content-routes.ts`/`platform-course-curriculum.ts` actually return —
- * no `status` (platform modules/items have no draft/published concept, only the course-level
- * draft/active/archived status) and no resolved `createdBy`/`updatedBy` name (just a raw super admin
- * id). Normalized into the shared `CourseModule`/`ContentItem` shape below. */
-interface RawPlatformModule {
-  id: string;
-  title: string;
-  description: string | null;
-  contentItems?: RawPlatformContentItem[];
-  createdAt: string;
-  updatedAt: string;
-}
-interface RawPlatformContentItem {
-  id: string;
-  type: string;
-  title: string;
-  description: string | null;
-  payload: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-}
-
-function normalizeModule(m: RawPlatformModule): CourseModule {
-  return {
-    id: m.id,
-    title: m.title,
-    description: m.description,
-    status: "published",
-    contentItems: m.contentItems?.map(normalizeContentItem),
-    createdBy: null,
-    createdAt: m.createdAt,
-    updatedBy: null,
-    updatedAt: m.updatedAt,
-  };
-}
-function normalizeContentItem(c: RawPlatformContentItem): ContentItem {
-  return {
-    id: c.id,
-    type: c.type as ContentItemType,
-    title: c.title,
-    description: c.description,
-    payload: c.payload,
-    status: "published",
-    businessObjectiveId: null,
-    createdBy: null,
-    createdAt: c.createdAt,
-    updatedBy: null,
-    updatedAt: c.updatedAt,
-  };
-}
-
-/** Raw shape `platform-course-routes.ts`'s `toResponseRows()` actually returns — `categoryName` is a
- * plain string (no tenant category list to resolve an id/object against), and there's no
- * `subcategory`/`moduleCount` at all (spec 029's schema predates spec 028's `subcategory` addition
- * to tenant `courses`, and the "field parity" follow-up deliberately didn't add it — see
- * course-editor-adapter.ts's own doc comment; `moduleCount` has no platform equivalent endpoint).
- * `courseImageUrl` *is* present (UI-reuse follow-up). Normalized into the shared `Course` shape
- * below. */
-interface RawPlatformCourse {
-  id: string;
-  title: string;
-  description: string | null;
-  categoryName: string;
-  deliveryMode: string;
-  duration: { value: number; unit: string };
-  provider: string | null;
-  cost: number | null;
-  courseImageUrl: string | null;
-  status: string;
-  learningObjectives: string[];
-  requirements: string[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-function normalizePlatformCourse(c: RawPlatformCourse): Course {
-  return {
-    id: c.id,
-    title: c.title,
-    description: c.description,
-    category: { id: c.categoryName, name: c.categoryName },
-    deliveryMode: c.deliveryMode as Course["deliveryMode"],
-    duration: c.duration as Course["duration"],
-    provider: c.provider,
-    cost: c.cost,
-    subcategory: null,
-    learningObjectives: c.learningObjectives,
-    requirements: c.requirements,
-    courseImageUrl: c.courseImageUrl,
-    moduleCount: 0,
-    // A platform course is the marketplace source itself, never a clone of one — "update available"
-    // is a tenant-clone concept only (course-api-types.ts).
-    updateAvailable: false,
-    // Course Assignment Deadlines is a tenant-course-assignment concept only — platform courses have
-    // no `course_assignments` rows/audience of their own (a Super Admin author isn't "assigned" one).
-    myStartsAt: null,
-    myCompletionDeadline: null,
-    status: c.status as Course["status"],
-    createdBy: null,
-    createdAt: c.createdAt,
-    updatedBy: null,
-    updatedAt: c.updatedAt,
-  };
-}
-
+/**
+ * The Super Admin's marketplace studio. Marketplace courses now live in the Platform workspace and are
+ * authored through the very same tenant routes (mounted under `/platform-workspace`, see studio-mode.tsx
+ * for how `tenantFetch` is pointed there), so this is the tenant adapter with the handful of
+ * tenant-only capabilities switched off: updates pulled from the marketplace, business-objective
+ * linking (the tenant does that after cloning), and standalone assessments (not sold as marketplace items).
+ */
 export function platformCourseEditorApi(): CourseEditorApi {
   return {
+    ...tenantCourseEditorApi(PLATFORM_WORKSPACE_SUBDOMAIN),
     cacheScope: "platform",
-    supportsCourseImage: true,
-    supportsSubcategory: false,
-    supportsAuthors: false,
-    supportsCategoryList: false,
-    supportsStandaloneContentItems: false,
-    supportsItemStatusToggle: false,
-    supportsResourceLinks: true,
-    supportsScormImport: false,
-    supportsInteractiveAuthoring: false,
-    supportsScenarioAuthoring: false,
-    supportsVideoUpload: false,
     supportsMarketplaceUpdate: false,
-    supportsFileManager: false,
-    supportsAiGeneration: false,
     supportsBusinessObjective: false,
     supportsStandaloneAssessment: false,
-    supportsContentItemImage: false,
-
-    async createDraftCourse(input) {
-      const { data } = await platformFetch<{ data: { id: string } }>("/admin/platform-courses", {
-        method: "POST",
-        body: { title: input.title, categoryName: "Uncategorized", deliveryMode: "self_paced", duration: { value: 1, unit: "hours" } },
-      });
-      return data;
-    },
-    async fetchCourse(courseId) {
-      const { data } = await platformFetch<{ data: RawPlatformCourse }>(`/admin/platform-courses/${courseId}`);
-      return normalizePlatformCourse(data);
-    },
-    async updateCourseDetails(courseId, body) {
-      const { data } = await platformFetch<{ data: RawPlatformCourse }>(`/admin/platform-courses/${courseId}`, {
-        method: "PATCH",
-        body: { title: body.title, description: body.description, categoryName: body.category, deliveryMode: body.deliveryMode, duration: body.duration },
-      });
-      return normalizePlatformCourse(data);
-    },
-    async updateObjectives(courseId, body) {
-      const { data } = await platformFetch<{ data: RawPlatformCourse }>(`/admin/platform-courses/${courseId}/objectives`, { method: "PATCH", body });
-      return normalizePlatformCourse(data);
-    },
-    async uploadCourseImage(courseId, file) {
-      const { data: attachment } = await platformFetch<{ data: { id: string; uploadUrl: string } }>(`/admin/platform-courses/${courseId}/image`, {
-        method: "POST",
-        body: { fileName: file.name, contentType: file.type, sizeBytes: file.size },
-      });
-      await uploadFileToPresignedUrl(attachment.uploadUrl, file, file.type);
-      await platformFetch(`/admin/platform-file-attachments/${attachment.id}/confirm`, { method: "POST" });
-    },
-
-    async fetchCurriculum(courseId) {
-      const { data } = await platformFetch<{ data: { modules: RawPlatformModule[] } }>(`/admin/platform-courses/${courseId}`);
-      const modules = data.modules.map(normalizeModule);
-      return { modules, standaloneContentItems: [], outlineOrder: modules.map((m) => m.id) };
-    },
-    async createModule(courseId, input) {
-      const { data } = await platformFetch<{ data: RawPlatformModule }>(`/admin/platform-courses/${courseId}/modules`, { method: "POST", body: input });
-      return normalizeModule(data);
-    },
-    async updateModule(moduleId, input) {
-      const { data } = await platformFetch<{ data: RawPlatformModule }>(`/admin/platform-course-modules/${moduleId}`, { method: "PATCH", body: input });
-      return normalizeModule(data);
-    },
-    async deleteModule(moduleId) {
-      await platformFetch(`/admin/platform-course-modules/${moduleId}`, { method: "DELETE" });
-    },
-    async reorderOutline(courseId, orderedIds) {
-      // No standalone items on the platform side — the "outline" is always exactly the module order.
-      await platformFetch(`/admin/platform-courses/${courseId}/modules/reorder`, { method: "PUT", body: { moduleIds: orderedIds } });
-    },
-
-    async createContentItem(target, body) {
-      if (!("moduleId" in target)) {
-        throw new Error("Platform courses have no standalone content items");
-      }
-      const { data } = await platformFetch<{ data: RawPlatformContentItem }>(`/admin/platform-course-modules/${target.moduleId}/content-items`, {
-        method: "POST",
-        body,
-      });
-      return normalizeContentItem(data);
-    },
-    async updateContentItem(contentItemId, body) {
-      const { data } = await platformFetch<{ data: RawPlatformContentItem }>(`/admin/platform-course-content-items/${contentItemId}`, { method: "PATCH", body });
-      return normalizeContentItem(data);
-    },
-    async deleteContentItem(contentItemId) {
-      await platformFetch(`/admin/platform-course-content-items/${contentItemId}`, { method: "DELETE" });
-    },
-    async reorderModuleContentItems(moduleId, contentItemIds) {
-      await platformFetch(`/admin/platform-course-modules/${moduleId}/content-items/reorder`, { method: "PUT", body: { contentItemIds } });
-    },
-    async moveContentItem(contentItemId, moduleId) {
-      if (moduleId === null) {
-        throw new Error("Platform courses have no standalone content items");
-      }
-      await platformFetch(`/admin/platform-course-content-items/${contentItemId}`, { method: "PATCH", body: { platformCourseModuleId: moduleId } });
-    },
-
-    async fetchAttachments(contentItemId) {
-      const { data } = await platformFetch<{
-        data: {
-          id: string;
-          kind: "file" | "link";
-          fileName: string;
-          contentType: string | null;
-          sizeBytes: number | null;
-          url: string | null;
-          status: "pending" | "ready";
-          createdAt: string;
-        }[];
-      }>(`/admin/platform-course-content-items/${contentItemId}/attachments`);
-      return data.map((row) => ({ ...row, createdBy: null }));
-    },
-    async createAttachmentUploadUrl(contentItemId, meta) {
-      const { data } = await platformFetch<{ data: { id: string; uploadUrl: string } }>(`/admin/platform-course-content-items/${contentItemId}/attachments`, {
-        method: "POST",
-        body: meta,
-      });
-      return data;
-    },
-    // Confirm/download-url/delete are generic (entity-agnostic) on the platform side — shared by a
-    // course image and a content-item attachment alike, mirroring tenant-attachment-routes.ts.
-    async confirmAttachment(_contentItemId, attachmentId) {
-      await platformFetch(`/admin/platform-file-attachments/${attachmentId}/confirm`, { method: "POST" });
-    },
-    async createAttachmentLink(contentItemId, body) {
-      await platformFetch(`/admin/platform-course-content-items/${contentItemId}/attachments`, { method: "POST", body: { kind: "link", ...body } });
-    },
-    async deleteAttachment(_contentItemId, attachmentId) {
-      await platformFetch(`/admin/platform-file-attachments/${attachmentId}`, { method: "DELETE" });
-    },
   };
 }
 

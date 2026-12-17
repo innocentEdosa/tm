@@ -103,8 +103,11 @@ const tenantCourseAuthorRoutes: FastifyPluginAsync = async (fastify) => {
     async (request, reply) => {
       const { courseId } = request.params;
       const body = request.body ?? {};
-      if (!body.name?.trim() || !body.email?.trim()) {
-        return reply.code(400).send({ success: false, message: "name and email are required" });
+      // A marketplace author may be just a name (free text); `request.superAdmin` is only ever set on the
+      // Platform workspace mount, where the caller is a Super Admin rather than a tenant user.
+      const emailOptional = Boolean(request.superAdmin);
+      if (!body.name?.trim() || (!emailOptional && !body.email?.trim())) {
+        return reply.code(400).send({ success: false, message: emailOptional ? "name is required" : "name and email are required" });
       }
       const course = await resolveCourse(request.tenantDb, courseId);
       if (!course) {
@@ -117,7 +120,7 @@ const tenantCourseAuthorRoutes: FastifyPluginAsync = async (fastify) => {
           tenantId: request.user!.tenantId,
           courseId,
           name: body.name.trim(),
-          email: body.email.trim(),
+          email: body.email?.trim() ?? "",
           roleOrDescription: body.roleOrDescription?.trim() || null,
           addedByUserId: request.user!.id,
         })

@@ -10,9 +10,9 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Search } from "lucide-react";
 import type { ApiResponse } from "@tm/types";
-import { Badge, Button, Drawer, Input, Modal, Pagination } from "@tm/ui";
+import { Badge, Button, Card, Drawer, Input, Modal, PageHeader, Pagination } from "@tm/ui";
 
 const API_BASE = "/platform-api";
 const PAGE_SIZE = 25;
@@ -61,6 +61,12 @@ interface ListData {
 }
 
 class UnauthenticatedError extends Error {}
+
+function statusDot(status: string): string {
+  if (status === "active") return "bg-green-600";
+  if (status === "trial") return "bg-blue-600";
+  return "bg-slate-400";
+}
 
 function statusBadgeVariant(status: string): "success" | "accent" | "neutral" | "warning" {
   if (status === "active") return "success";
@@ -234,25 +240,25 @@ export default function TenantsPage() {
   }, [isUnauthenticated, router]);
 
   return (
-    <div className="mx-auto max-w-6xl">
+    <div>
       <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-primary">Tenants</h1>
-          <p className="mt-2 text-sm text-muted">
-            Every company provisioned on TM. Edit, archive, downgrade, or delete a tenant from here.
-          </p>
-        </div>
+        <PageHeader title="Tenants" subtitle="Every company provisioned on TM. Edit, archive, downgrade, or delete a tenant from here." />
         <Link href="/tenants/new">
           <Button type="button">Add Tenant</Button>
         </Link>
       </div>
 
-      <Input
-        className="mt-6"
-        placeholder="Search by company name, subdomain, or contact email…"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      <div className="relative mt-6 max-w-xs">
+        <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <input
+          type="search"
+          className="field-input !pl-9"
+          placeholder="Search tenants…"
+          aria-label="Search tenants by company name, subdomain, or contact email"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
 
       {(isLoading || isUnauthenticated) && (
         <div className="mt-6 p-8 text-center text-sm text-muted">Loading…</div>
@@ -272,13 +278,22 @@ export default function TenantsPage() {
 
       {listQuery.data && (
         <>
+          <Card className="mt-4 overflow-hidden p-0">
           {listQuery.data.tenants.length === 0 ? (
-            <div className="mt-6 p-8 text-center text-sm text-muted">
+            <div className="p-8 text-center text-sm text-slate-500">
               {debouncedSearch ? "No tenants match your search." : "No tenants yet."}
             </div>
           ) : (
-            <div className="mt-6 overflow-x-auto rounded-lg border border-border">
-              <table className="min-w-full divide-y divide-border text-sm">
+            <div className="table-scroll">
+              <table className="w-full min-w-[720px] table-fixed divide-y divide-border text-sm">
+                <colgroup>
+                  <col className="w-[22%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[26%]" />
+                  <col className="w-[12%]" />
+                  <col className="w-16" />
+                </colgroup>
                 <thead className="bg-slate-50">
                   <tr>
                     <th scope="col" className="px-4 py-2 text-left font-medium text-slate-600">
@@ -301,24 +316,27 @@ export default function TenantsPage() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
+                <tbody>
                   {listQuery.data.tenants.map((tenant) => (
-                    <tr key={tenant.id}>
-                      <td className="px-4 py-3 font-medium text-primary">{tenant.name}</td>
-                      <td className="px-4 py-3 text-secondary">{tenant.subdomain}</td>
+                    <tr key={tenant.id} className="border-t border-border hover:bg-slate-50">
+                      <td className="truncate px-4 py-3 text-sm font-medium text-primary" title={tenant.name}>{tenant.name}</td>
+                      <td className="truncate px-4 py-3 text-sm text-secondary">{tenant.subdomain}</td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={statusBadgeVariant(tenant.status)}>{tenant.status}</Badge>
+                          <Badge variant={statusBadgeVariant(tenant.status)}>
+                            <span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${statusDot(tenant.status)}`} />
+                            <span className="capitalize">{tenant.status}</span>
+                          </Badge>
                           {tenant.isArchived && <Badge variant="warning">Archived</Badge>}
                           {tenant.isPendingDeletion && <Badge variant="warning">Pending Deletion</Badge>}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-secondary">
-                        <div>{tenant.primaryContactName}</div>
-                        <div className="text-xs text-muted">{tenant.primaryContactEmail}</div>
+                      <td className="truncate px-4 py-3 text-sm text-secondary">
+                        <div className="truncate">{tenant.primaryContactName}</div>
+                        <div className="truncate text-xs text-slate-500">{tenant.primaryContactEmail}</div>
                       </td>
-                      <td className="px-4 py-3 text-secondary">
-                        {new Date(tenant.createdAt).toLocaleDateString()}
+                      <td className="px-4 py-3 text-sm text-secondary">
+                        {new Date(tenant.createdAt).toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "numeric" })}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <TenantRowActionsMenu
@@ -339,9 +357,10 @@ export default function TenantsPage() {
               </table>
             </div>
           )}
+          </Card>
 
           <Pagination
-            className="mt-4"
+            className="mt-3"
             page={listQuery.data.meta.page}
             pageSize={listQuery.data.meta.pageSize}
             total={listQuery.data.meta.total}

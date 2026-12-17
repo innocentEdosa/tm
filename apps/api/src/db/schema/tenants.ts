@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, check } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, check, boolean } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 /**
@@ -22,6 +22,9 @@ export const tenants = pgTable(
     primaryContactEmail: text("primary_contact_email").notNull(),
     primaryContactPhone: text("primary_contact_phone"),
     status: text("status").notNull().default("trial"),
+    /** The one hidden tenant that owns every marketplace (platform) course — see platform-workspace/. Never a real
+     * customer: excluded from tenant lists and sign-in. At most one row (partial unique index in 0208). */
+    isPlatformWorkspace: boolean("is_platform_workspace").notNull().default(false),
     /** Tenant Management spec, User Story 3 — NULL means not archived. Same "full soft-delete"
      * idiom as `users.archived_at`: reversible, blocks the tenant's own users from signing in
      * (enforced in `tenant-user-context.ts`) while every row the tenant owns stays intact.

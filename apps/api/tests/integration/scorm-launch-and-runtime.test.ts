@@ -127,6 +127,10 @@ describe("scorm launch and runtime (spec US2/US3, FR-005..FR-011)", () => {
       const css = await server.inject({ method: "GET", url: `/tenant/scorm/packages/${packageId}/files/sco1/style.css`, headers });
       expect(css.statusCode).toBe(200);
       expect(css.headers["content-type"]).toContain("text/css");
+
+      // Pages get the player-controls script that keeps the browser's download button off packaged videos.
+      expect(html.body).toContain("tm-pv");
+      expect(css.body).not.toContain("tm-pv");
     } finally {
       await server.close();
     }
@@ -146,7 +150,8 @@ describe("scorm launch and runtime (spec US2/US3, FR-005..FR-011)", () => {
       const module = await createModule(server, headers, course.id);
       const item = await createScormContentItem(server, headers, module.id);
       const { packageId } = await importPackage(server, headers, item.id, recording);
-      const url = `/tenant/scorm/packages/${packageId}/files/sco1/index.html`;
+      // A non-HTML file: HTML pages are rewritten on the way out (next test), so their length differs from the stored one.
+      const url = `/tenant/scorm/packages/${packageId}/files/sco1/style.css`;
 
       const whole = await server.inject({ method: "GET", url, headers });
       expect(whole.statusCode).toBe(200);

@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, and } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { tenants } from "../db/schema/tenants";
 import { TenantNotFoundError } from "./errors";
@@ -37,7 +37,7 @@ export async function getTenantDetail(db: Db, params: { tenantId: string }): Pro
       createdAt: tenants.createdAt,
     })
     .from(tenants)
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
 
   if (!row) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);

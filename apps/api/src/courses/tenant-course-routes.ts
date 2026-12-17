@@ -10,7 +10,7 @@ import { courseAuthors } from "../db/schema/course-authors";
 import { courseReviews } from "../db/schema/course-reviews";
 import { fileAttachments } from "../db/schema/file-attachments";
 import { users } from "../db/schema/users";
-import { marketplaceSelections, platformCourses } from "../db/schema/platform-courses";
+import { marketplaceSelections, platformCourseMeta } from "../db/schema/platform-courses";
 import { deleteAllAttachmentsForEntity } from "../attachments/tenant-attachment-routes";
 import * as storage from "../storage/storage";
 import { CourseService, type CourseServiceError, type DeliveryMode, type DurationUnit, type CourseStatus } from "./course-service";
@@ -339,10 +339,10 @@ export async function toResponseRows(tenantDb: Db, rows: CourseRow[], callerUser
               clonedCourseId: marketplaceSelections.clonedCourseId,
               appliedPlatformCourseVersion: marketplaceSelections.appliedPlatformCourseVersion,
               dismissedPlatformCourseVersion: marketplaceSelections.dismissedPlatformCourseVersion,
-              platformCourseVersion: platformCourses.version,
+              platformCourseVersion: platformCourseMeta.version,
             })
             .from(marketplaceSelections)
-            .innerJoin(platformCourses, eq(platformCourses.id, marketplaceSelections.platformCourseId))
+            .innerJoin(platformCourseMeta, eq(platformCourseMeta.courseId, marketplaceSelections.platformCourseId))
             .where(and(eq(marketplaceSelections.status, "fulfilled"), inArray(marketplaceSelections.clonedCourseId, courseIds)))
         : [];
     const updateAvailableByCourseId = new Map<string, boolean>();
@@ -436,6 +436,25 @@ const tenantCourseRoutes: FastifyPluginAsync = async (fastify) => {
         .offset((page - 1) * pageSize);
 
       const data = await toResponseRows(request.tenantDb, rows, request.user!.id);
+
+      // Marketplace authoring only: how many tenants have adopted (fulfilled) or are waiting on (requested/paid) each
+      // course. Tenants' selections are invisible to the workspace's RLS-scoped connection, so count via the Super Admin one.
+      if (request.superAdmin && request.superAdminDb && data.length > 0) {
+        const usageRows = await request.superAdminDb
+          .select({ courseId: marketplaceSelections.platformCourseId, status: marketplaceSelections.status, count: sql<number>`count(*)::int` })
+          .from(marketplaceSelections)
+          .where(and(inArray(marketplaceSelections.platformCourseId, data.map((c) => c.id)), ne(marketplaceSelections.status, "rejected")))
+          .groupBy(marketplaceSelections.platformCourseId, marketplaceSelections.status);
+        const usage = new Map<string, { tenantsUsing: number; tenantsPending: number }>();
+        for (const u of usageRows) {
+          const entry = usage.get(u.courseId) ?? { tenantsUsing: 0, tenantsPending: 0 };
+          if (u.status === "fulfilled") entry.tenantsUsing += u.count;
+          else entry.tenantsPending += u.count;
+          usage.set(u.courseId, entry);
+        }
+        const withUsage = data.map((c) => ({ ...c, ...(usage.get(c.id) ?? { tenantsUsing: 0, tenantsPending: 0 }) }));
+        return { success: true, data: withUsage, pagination: { page, pageSize, total } };
+      }
       return { success: true, data, pagination: { page, pageSize, total } };
     },
   );
@@ -589,6 +608,22 @@ const tenantCourseRoutes: FastifyPluginAsync = async (fastify) => {
       const [existing] = await request.tenantDb.select({ id: courses.id }).from(courses).where(eq(courses.id, courseId));
       if (!existing) {
         return reply.code(404).send({ success: false, message: "Not found" });
+      }
+
+      // A marketplace course that tenants have requested or adopted can't be deleted: their selections (and
+      // clones' source links) point at it. Tenants' rows are invisible to the workspace's own RLS-scoped
+      // connection, so ask through the Super Admin connection. Archiving takes it off the marketplace instead.
+      if (request.superAdmin && request.superAdminDb) {
+        const [{ count: selectionCount }] = await request.superAdminDb
+          .select({ count: sql<number>`count(*)::int` })
+          .from(marketplaceSelections)
+          .where(eq(marketplaceSelections.platformCourseId, courseId));
+        if (selectionCount > 0) {
+          return reply.code(409).send({
+            success: false,
+            message: `This course has ${selectionCount} tenant request${selectionCount === 1 ? "" : "s"} or adoption${selectionCount === 1 ? "" : "s"} and can't be deleted. Archive it to remove it from the marketplace.`,
+          });
+        }
       }
 
       const itemRows = await request.tenantDb.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.courseId, courseId));

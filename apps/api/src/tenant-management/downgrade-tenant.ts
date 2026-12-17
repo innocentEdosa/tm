@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { tenants } from "../db/schema/tenants";
 import { TenantNotFoundError, TenantLockedError } from "./errors";
@@ -22,7 +22,7 @@ export async function downgradeTenant(
       deletionRequestedAt: tenants.deletionRequestedAt,
     })
     .from(tenants)
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
 
   if (!current) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);

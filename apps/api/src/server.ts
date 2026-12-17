@@ -15,6 +15,8 @@ import superAdminContext from "./platform-auth/super-admin-context";
 import platformAuthRoutes from "./platform-auth/platform-auth-routes";
 import tenantRoutingRoutes from "./tenant-routing/tenant-routing-routes";
 import tenantUserContext from "./tenant-auth/tenant-user-context";
+import workspaceIdentity from "./platform-workspace/workspace-identity";
+import platformWorkspaceRoutes from "./platform-workspace/workspace-routes";
 import tenantAuthSettingsRoutes from "./tenant-auth/tenant-auth-settings-routes";
 import tenantLoginCodeRoutes from "./tenant-auth/login-code-routes";
 import tenantPhoneRoutes from "./tenant-auth/phone-routes";
@@ -46,9 +48,6 @@ import tenantQuizRoutes from "./quiz-attempts/tenant-quiz-routes";
 import tenantAssessmentRoutes from "./assessments/tenant-assessment-routes";
 import tenantScormUploadRoutes from "./scorm/tenant-scorm-upload-routes";
 import tenantScormRuntimeRoutes from "./scorm/tenant-scorm-runtime-routes";
-import platformCourseRoutes from "./platform-courses/platform-course-routes";
-import platformCourseContentRoutes from "./platform-courses/platform-course-content-routes";
-import platformCourseFileRoutes from "./platform-courses/platform-course-file-routes";
 import tenantMarketplaceRoutes from "./course-marketplace/tenant-marketplace-routes";
 import adminMarketplaceSelectionRoutes from "./course-marketplace/admin-marketplace-selection-routes";
 import platformFormRoutes from "./form-builder/platform-form-routes";
@@ -127,8 +126,11 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   // a verified user_sessions row before tenant-context.ts reads it. Superseded and removed the
   // former dev-only `x-dev-user-id`/`x-dev-tenant-id` header stub this comment used to describe.
   await server.register(tenantUserContext);
-  await server.register(tenantContext);
+  // Order matters: super-admin-context sets `request.superAdmin`, workspace-identity turns it into a workspace
+  // user for `/platform-workspace/*` only, and tenant-context then opens that user's tenant-scoped transaction.
   await server.register(superAdminContext);
+  await server.register(workspaceIdentity);
+  await server.register(tenantContext);
   await server.register(adminRoutes);
   await server.register(demoRoutes);
   await server.register(tenantRoleRoutes);
@@ -168,9 +170,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
   await server.register(tenantAssessmentRoutes);
   await server.register(tenantScormUploadRoutes);
   await server.register(tenantScormRuntimeRoutes);
-  await server.register(platformCourseRoutes);
-  await server.register(platformCourseContentRoutes);
-  await server.register(platformCourseFileRoutes);
+  await server.register(platformWorkspaceRoutes, { prefix: "/platform-workspace" });
   await server.register(tenantMarketplaceRoutes);
   await server.register(adminMarketplaceSelectionRoutes);
   await server.register(platformFormRoutes);

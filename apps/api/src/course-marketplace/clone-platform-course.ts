@@ -3,295 +3,209 @@ import type { Db } from "../db/client";
 import { courses } from "../db/schema/courses";
 import { courseModules, contentItems } from "../db/schema/course-content";
 import { fileAttachments } from "../db/schema/file-attachments";
-import {
-  platformCourses,
-  platformCourseModules,
-  platformCourseContentItems,
-  platformFileAttachments,
-  marketplaceSelections,
-} from "../db/schema/platform-courses";
+import { marketplaceSelections } from "../db/schema/platform-courses";
 import { resolveOrCreateCourseCategory } from "../courses/course-category-resolution";
+import type { CatalogSnapshot } from "./workspace-catalog";
+
+type AttachmentRow = typeof fileAttachments.$inferSelect;
 
 /**
- * Shared clone function (research.md §5) — the *only* place a platform course's metadata/curriculum
- * is copied into a tenant's own catalog. Used by both the free-course immediate-select path
- * (tenant-marketplace-routes.ts, called with `request.tenantDb`) and the paid-selection-resolution
- * path (admin-marketplace-selection-routes.ts, called with a `withTenantConnection`-scoped
- * connection) so the two paths can never silently diverge (spec FR-010, User Story 5).
+ * The only place a marketplace course is copied into a tenant's own catalog. The source is a
+ * `CatalogSnapshot` — the Platform workspace's current *published* content, read through a connection
+ * pinned to the workspace (workspace-catalog.ts) — and every write goes through the *tenant's* `tenantDb`.
+ * The two connections never mix, so tenant isolation holds on both sides.
  *
- * Clones `courses`/`course_modules`/`content_items` metadata rows, resolving the platform course's
- * plain `categoryName` into the target tenant's own category list via the existing
- * `resolveOrCreateCourseCategory` (spec 023). For each platform content item's `ready`
- * `platform_file_attachments` row (`kind:"file"` or `kind:"link"` alike), and for the platform
- * course's own image if it has one, creates a new tenant `file_attachments` row referencing the
- * *same* `storage_key` for a `file` row — never re-uploads or duplicates the underlying R2 object
- * (spec Clarifications, SC-005) — or copying the `url` directly for a `link` row (nothing to share,
- * it was never in R2 to begin with). The cloned course starts `active` (not `draft`) since its
- * platform source was already published — a tenant selecting it expects it immediately usable, not
- * a draft they must separately publish.
+ * Used by the free-course select path (tenant-marketplace-routes.ts) and by the paid-selection
+ * resolution path (admin-marketplace-selection-routes.ts), so they can never diverge.
+ *
+ * - Metadata, modules and lessons are copied as rows; every cloned module/lesson records the workspace
+ *   row it came from (`source_platform_course_*_id`), which is how `applyPlatformCourseUpdateToTenant`
+ *   later updates it in place instead of re-inserting.
+ * - Uploaded files are never re-uploaded: the tenant attachment row shares the original's `storage_key`;
+ *   links copy their `url`.
+ * - The clone starts `active`, with published modules/lessons: its source was already published, so a
+ *   tenant selecting it expects it usable immediately.
  */
+
+/** The marketplace course's top-level order, restricted to what is in the snapshot: its own
+ * `outline_order` first, then anything that order doesn't mention (modules by position, then
+ * standalone lessons by position). */
+function snapshotOutline(snapshot: CatalogSnapshot): string[] {
+  const standalone = snapshot.items.filter((i) => !i.moduleId);
+  const present = new Set([...snapshot.modules.map((m) => m.id), ...standalone.map((i) => i.id)]);
+  const ordered = snapshot.course.outlineOrder.filter((id) => present.has(id));
+  const seen = new Set(ordered);
+  for (const id of [...snapshot.modules.map((m) => m.id), ...standalone.map((i) => i.id)]) {
+    if (!seen.has(id)) ordered.push(id);
+  }
+  return ordered;
+}
+
+function attachmentValues(tenantId: string, userId: string, entityType: "course" | "content_item", entityId: string, a: AttachmentRow) {
+  return {
+    tenantId,
+    entityType,
+    entityId,
+    kind: a.kind,
+    fileName: a.fileName,
+    contentType: a.contentType,
+    sizeBytes: a.sizeBytes,
+    storageKey: a.storageKey,
+    url: a.url,
+    status: "ready",
+    createdByUserId: userId,
+  };
+}
+
 export async function clonePlatformCourseIntoTenant(
   tenantDb: Db,
   tenantId: string,
-  platformCourseId: string,
+  snapshot: CatalogSnapshot,
   createdByUserId: string,
 ): Promise<string> {
-  const [platformCourse] = await tenantDb.select().from(platformCourses).where(eq(platformCourses.id, platformCourseId));
-  if (!platformCourse) {
-    throw new Error(`Platform course ${platformCourseId} not found`);
-  }
-
-  const category = await resolveOrCreateCourseCategory(tenantDb, tenantId, platformCourse.categoryName, createdByUserId);
+  const source = snapshot.course;
+  const category = await resolveOrCreateCourseCategory(tenantDb, tenantId, source.categoryName, createdByUserId);
 
   const [newCourse] = await tenantDb
     .insert(courses)
     .values({
       tenantId,
-      title: platformCourse.title,
-      description: platformCourse.description,
+      title: source.title,
+      description: source.description,
       categoryId: category.id,
-      deliveryMode: platformCourse.deliveryMode,
-      durationValue: platformCourse.durationValue,
-      durationUnit: platformCourse.durationUnit,
-      provider: platformCourse.provider,
-      cost: platformCourse.cost,
+      deliveryMode: source.deliveryMode,
+      durationValue: source.durationValue,
+      durationUnit: source.durationUnit,
+      provider: source.provider,
+      cost: source.cost,
+      learningObjectives: source.learningObjectives,
+      requirements: source.requirements,
       status: "active",
       createdByUserId,
     })
     .returning();
 
-  const [courseImage] = await tenantDb
-    .select()
-    .from(platformFileAttachments)
-    .where(
-      and(
-        eq(platformFileAttachments.entityType, "platform_course"),
-        eq(platformFileAttachments.entityId, platformCourseId),
-        eq(platformFileAttachments.status, "ready"),
-      ),
-    );
-  if (courseImage) {
-    await tenantDb.insert(fileAttachments).values({
-      tenantId,
-      entityType: "course",
-      entityId: newCourse.id,
-      kind: "file",
-      fileName: courseImage.fileName,
-      contentType: courseImage.contentType,
-      sizeBytes: courseImage.sizeBytes,
-      storageKey: courseImage.storageKey,
-      status: "ready",
-      createdByUserId,
-    });
+  if (snapshot.courseImage) {
+    await tenantDb.insert(fileAttachments).values(attachmentValues(tenantId, createdByUserId, "course", newCourse.id, snapshot.courseImage));
   }
 
-  const platformModules = await tenantDb
-    .select()
-    .from(platformCourseModules)
-    .where(eq(platformCourseModules.platformCourseId, platformCourseId))
-    .orderBy(platformCourseModules.position);
-
   const moduleIdMap = new Map<string, string>();
-  const outlineOrder: string[] = [];
-  for (const pm of platformModules) {
+  for (const m of snapshot.modules) {
     const [newModule] = await tenantDb
       .insert(courseModules)
       .values({
         tenantId,
         courseId: newCourse.id,
-        title: pm.title,
-        description: pm.description,
-        position: pm.position,
-        // Published, not the schema default "draft" — same reasoning as the course itself starting
-        // "active" above: the platform source was already published, so the clone must be
-        // immediately usable, not something the tenant has to separately publish module-by-module.
+        title: m.title,
+        description: m.description,
+        position: m.position,
         status: "published",
-        // Course Marketplace Updates (spec 032) — records which platform module this tenant module
-        // came from, so a future applyPlatformCourseUpdateToTenant can match and update this exact
-        // row in place instead of re-inserting it (research.md §4).
-        sourcePlatformCourseModuleId: pm.id,
+        sourcePlatformCourseModuleId: m.id,
         createdByUserId,
       })
       .returning();
-    moduleIdMap.set(pm.id, newModule.id);
-    outlineOrder.push(newModule.id);
-  }
-  // `courses.outlineOrder` (module ids + standalone content-item ids, spec 028) drives what
-  // `GET .../curriculum` renders — every other module-creation path appends to it, and platform
-  // content items are always module-scoped (never standalone), so only module ids belong here.
-  // Skipping this left every cloned course's outline empty — modules/content items existed in the
-  // DB but the editor rendered "No modules or lessons yet" (found in production use, spec 029
-  // follow-up).
-  if (outlineOrder.length > 0) {
-    await tenantDb.update(courses).set({ outlineOrder }).where(eq(courses.id, newCourse.id));
+    moduleIdMap.set(m.id, newModule.id);
   }
 
-  const platformItems = await tenantDb
-    .select()
-    .from(platformCourseContentItems)
-    .where(eq(platformCourseContentItems.platformCourseId, platformCourseId))
-    .orderBy(platformCourseContentItems.position);
-
-  for (const pi of platformItems) {
-    const newModuleId = moduleIdMap.get(pi.platformCourseModuleId);
-    if (!newModuleId) continue;
-
+  const itemIdMap = new Map<string, string>();
+  for (const item of snapshot.items) {
+    const tenantModuleId = item.moduleId ? moduleIdMap.get(item.moduleId) : null;
+    if (item.moduleId && !tenantModuleId) continue;
     const [newItem] = await tenantDb
       .insert(contentItems)
       .values({
         tenantId,
         courseId: newCourse.id,
-        moduleId: newModuleId,
-        type: pi.type,
-        title: pi.title,
-        description: pi.description,
-        payload: pi.payload,
-        position: pi.position,
-        // Published, not the schema default "draft" — see the matching module-status comment above.
+        moduleId: tenantModuleId ?? null,
+        type: item.type,
+        title: item.title,
+        description: item.description,
+        payload: item.payload,
+        position: item.position,
         status: "published",
-        // Course Marketplace Updates (spec 032) — same purpose as courseModules'
-        // sourcePlatformCourseModuleId above, one level down (research.md §4).
-        sourcePlatformCourseContentItemId: pi.id,
+        sourcePlatformCourseContentItemId: item.id,
         createdByUserId,
       })
       .returning();
-
-    const attachments = await tenantDb
-      .select()
-      .from(platformFileAttachments)
-      .where(
-        and(
-          eq(platformFileAttachments.entityType, "platform_content_item"),
-          eq(platformFileAttachments.entityId, pi.id),
-          eq(platformFileAttachments.status, "ready"),
-        ),
-      );
-
-    for (const attachment of attachments) {
-      await tenantDb.insert(fileAttachments).values({
-        tenantId,
-        entityType: "content_item",
-        entityId: newItem.id,
-        kind: attachment.kind,
-        fileName: attachment.fileName,
-        contentType: attachment.contentType,
-        sizeBytes: attachment.sizeBytes,
-        storageKey: attachment.storageKey,
-        url: attachment.url,
-        status: "ready",
-        createdByUserId,
-      });
+    itemIdMap.set(item.id, newItem.id);
+    for (const a of snapshot.attachmentsByItem.get(item.id) ?? []) {
+      await tenantDb.insert(fileAttachments).values(attachmentValues(tenantId, createdByUserId, "content_item", newItem.id, a));
     }
+  }
+
+  // `courses.outlineOrder` drives what the curriculum view renders — without it a cloned course shows
+  // "No modules or lessons yet" even though the rows exist.
+  const outlineOrder = snapshotOutline(snapshot)
+    .map((id) => moduleIdMap.get(id) ?? itemIdMap.get(id))
+    .filter((id): id is string => Boolean(id));
+  if (outlineOrder.length > 0) {
+    await tenantDb.update(courses).set({ outlineOrder }).where(eq(courses.id, newCourse.id));
   }
 
   return newCourse.id;
 }
 
 /**
- * Course Marketplace Updates (spec 032) — brings an already-cloned tenant course up to date with its
- * platform source's *current* content, in place, without touching `learner_content_progress`
- * (FR-007, research.md §4). Reuses the same category-resolution and shared-storage-reference approach
- * as `clonePlatformCourseIntoTenant` above, but reconciles rather than only inserts:
+ * Brings an already-cloned tenant course up to date with the marketplace course's *current* content, in
+ * place, without touching `learner_content_progress`.
  *
- * - The tenant `courses` row's metadata is updated in place (same row id) — `status` is left alone,
- *   since that's the tenant's own workflow state, not part of the platform's published content.
- * - Modules/content-items are matched to their platform counterpart via `sourcePlatformCourseModuleId`/
- *   `sourcePlatformCourseContentItemId` (set by this same function, and by `clonePlatformCourseIntoTenant`
- *   above, on every row that came from the platform): a match is updated in place (same row id, so any
- *   `learner_content_progress` referencing it keeps resolving); a platform item with no existing match
- *   is inserted (clone-style); a tenant row whose source no longer appears among the platform's current
- *   modules/items is deleted. A module delete's own content items are cleaned up explicitly first (no
- *   DB-level FK on `file_attachments`, and cascading through the module-delete FK alone would skip that
- *   cleanup) — mirrors the same "attachments before delete" convention as every other module/content-item
- *   delete route in this codebase.
- * - A tenant-authored module or content item (never came from the platform — `source...Id IS NULL`) is
- *   never touched, updated, or deleted by this function; it is entirely the tenant's own content living
- *   alongside the reconciled platform content.
- * - File attachments on a *matched* content item are fully replaced (old rows deleted, new rows
- *   inserted referencing the platform's current `ready` attachments) rather than diffed one-by-one —
- *   proportional given a content item typically has very few attachments, and simpler than tracking a
- *   third level of stable ids.
- * - Never calls `storage.deleteObject` anywhere in this function — every object referenced by a
- *   platform attachment (past or present) is platform-owned/shared (research.md §3); only this
- *   tenant's own `file_attachments`/`course_modules`/`content_items` *rows* are ever deleted here.
+ * - The course row's metadata is updated in place; its `status` is left alone (the tenant's own workflow).
+ * - Modules/lessons are matched to their source via `source_platform_course_*_id`: a match is updated in
+ *   place (same row id, so learner progress keeps resolving); a source row with no match is inserted; a
+ *   tenant row whose source is no longer in the snapshot is deleted (attachments first — that table has
+ *   no FK). A source row that has gone unpublished or been deleted counts as "no longer in the snapshot".
+ * - A tenant-authored module or lesson (no source id) is never touched.
+ * - Attachments on a matched lesson are replaced wholesale. No storage object is ever deleted — every
+ *   key referenced is owned by the marketplace course and shared.
  */
 export async function applyPlatformCourseUpdateToTenant(
   tenantDb: Db,
   tenantId: string,
   courseId: string,
-  platformCourseId: string,
+  snapshot: CatalogSnapshot,
   selectionId: string,
   userId: string,
 ): Promise<void> {
-  const [platformCourse] = await tenantDb.select().from(platformCourses).where(eq(platformCourses.id, platformCourseId));
-  if (!platformCourse) {
-    throw new Error(`Platform course ${platformCourseId} not found`);
-  }
-
-  const category = await resolveOrCreateCourseCategory(tenantDb, tenantId, platformCourse.categoryName, userId);
+  const source = snapshot.course;
+  const category = await resolveOrCreateCourseCategory(tenantDb, tenantId, source.categoryName, userId);
 
   await tenantDb
     .update(courses)
     .set({
-      title: platformCourse.title,
-      description: platformCourse.description,
+      title: source.title,
+      description: source.description,
       categoryId: category.id,
-      deliveryMode: platformCourse.deliveryMode,
-      durationValue: platformCourse.durationValue,
-      durationUnit: platformCourse.durationUnit,
-      provider: platformCourse.provider,
-      cost: platformCourse.cost,
+      deliveryMode: source.deliveryMode,
+      durationValue: source.durationValue,
+      durationUnit: source.durationUnit,
+      provider: source.provider,
+      cost: source.cost,
+      learningObjectives: source.learningObjectives,
+      requirements: source.requirements,
       updatedByUserId: userId,
       updatedAt: new Date(),
     })
     .where(eq(courses.id, courseId));
 
-  // Course image — row swap only (never touches R2), same reasoning as the file-reconciliation note
-  // above.
-  const [platformImage] = await tenantDb
-    .select()
-    .from(platformFileAttachments)
-    .where(and(eq(platformFileAttachments.entityType, "platform_course"), eq(platformFileAttachments.entityId, platformCourseId), eq(platformFileAttachments.status, "ready")));
+  // Course image — row swap only, never touches storage.
   const [tenantImage] = await tenantDb.select().from(fileAttachments).where(and(eq(fileAttachments.entityType, "course"), eq(fileAttachments.entityId, courseId)));
-  if (platformImage?.storageKey !== tenantImage?.storageKey) {
-    if (tenantImage) {
-      await tenantDb.delete(fileAttachments).where(eq(fileAttachments.id, tenantImage.id));
-    }
-    if (platformImage) {
-      await tenantDb.insert(fileAttachments).values({
-        tenantId,
-        entityType: "course",
-        entityId: courseId,
-        kind: "file",
-        fileName: platformImage.fileName,
-        contentType: platformImage.contentType,
-        sizeBytes: platformImage.sizeBytes,
-        storageKey: platformImage.storageKey,
-        status: "ready",
-        createdByUserId: userId,
-      });
-    }
+  const sourceImage = snapshot.courseImage;
+  if (sourceImage?.storageKey !== tenantImage?.storageKey) {
+    if (tenantImage) await tenantDb.delete(fileAttachments).where(eq(fileAttachments.id, tenantImage.id));
+    if (sourceImage) await tenantDb.insert(fileAttachments).values(attachmentValues(tenantId, userId, "course", courseId, sourceImage));
   }
 
-  const platformModules = await tenantDb
-    .select()
-    .from(platformCourseModules)
-    .where(eq(platformCourseModules.platformCourseId, platformCourseId))
-    .orderBy(platformCourseModules.position);
-  const platformModuleIds = new Set(platformModules.map((m) => m.id));
-
+  const sourceModuleIds = new Set(snapshot.modules.map((m) => m.id));
   const existingTenantModules = await tenantDb.select().from(courseModules).where(eq(courseModules.courseId, courseId));
   const tenantModuleBySourceId = new Map(
     existingTenantModules.filter((m) => m.sourcePlatformCourseModuleId).map((m) => [m.sourcePlatformCourseModuleId!, m]),
   );
 
-  // Modules that came from the platform but no longer exist there — remove them (and, first, their
-  // content items' attachment rows + the content items themselves, since a module delete has no
-  // cascading cleanup for the polymorphic, FK-less file_attachments table).
+  // Modules that came from the marketplace but are gone from it — remove them and their lessons.
   for (const tenantModule of existingTenantModules) {
-    if (!tenantModule.sourcePlatformCourseModuleId || platformModuleIds.has(tenantModule.sourcePlatformCourseModuleId)) continue;
-    const orphanedItems = await tenantDb.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.moduleId, tenantModule.id));
-    for (const item of orphanedItems) {
+    if (!tenantModule.sourcePlatformCourseModuleId || sourceModuleIds.has(tenantModule.sourcePlatformCourseModuleId)) continue;
+    const orphaned = await tenantDb.select({ id: contentItems.id }).from(contentItems).where(eq(contentItems.moduleId, tenantModule.id));
+    for (const item of orphaned) {
       await tenantDb.delete(fileAttachments).where(and(eq(fileAttachments.entityType, "content_item"), eq(fileAttachments.entityId, item.id)));
     }
     await tenantDb.delete(contentItems).where(eq(contentItems.moduleId, tenantModule.id));
@@ -299,135 +213,116 @@ export async function applyPlatformCourseUpdateToTenant(
   }
 
   const moduleIdMap = new Map<string, string>();
-  for (const pm of platformModules) {
-    const existingTenantModule = tenantModuleBySourceId.get(pm.id);
-    if (existingTenantModule) {
+  for (const m of snapshot.modules) {
+    const existing = tenantModuleBySourceId.get(m.id);
+    if (existing) {
       await tenantDb
         .update(courseModules)
-        .set({ title: pm.title, description: pm.description, position: pm.position, updatedByUserId: userId, updatedAt: new Date() })
-        .where(eq(courseModules.id, existingTenantModule.id));
-      moduleIdMap.set(pm.id, existingTenantModule.id);
+        .set({ title: m.title, description: m.description, position: m.position, updatedByUserId: userId, updatedAt: new Date() })
+        .where(eq(courseModules.id, existing.id));
+      moduleIdMap.set(m.id, existing.id);
     } else {
-      const [newModule] = await tenantDb
+      const [created] = await tenantDb
         .insert(courseModules)
         .values({
           tenantId,
           courseId,
-          title: pm.title,
-          description: pm.description,
-          position: pm.position,
+          title: m.title,
+          description: m.description,
+          position: m.position,
           status: "published",
-          sourcePlatformCourseModuleId: pm.id,
+          sourcePlatformCourseModuleId: m.id,
           createdByUserId: userId,
         })
         .returning();
-      moduleIdMap.set(pm.id, newModule.id);
+      moduleIdMap.set(m.id, created.id);
     }
   }
 
-  // Rebuild the outline: reconciled platform modules first (in the platform's order), then any
-  // pre-existing tenant-authored top-level entries (modules or standalone content items with no
-  // platform source) appended after, in their prior relative order. This keeps platform-derived
-  // content correctly ordered among itself; a tenant-added module may move to the end of the outline
-  // relative to reconciled platform modules rather than staying interleaved at its original position —
-  // flagged as a reasonable, minor simplification (FR-007 only requires the platform's structure be
-  // reflected, not that a tenant's own additions keep their exact prior interleaving).
-  const [courseRow] = await tenantDb.select({ outlineOrder: courses.outlineOrder }).from(courses).where(eq(courses.id, courseId));
-  const platformDerivedModuleIds = new Set(moduleIdMap.values());
-  const tenantOnlyOutlineEntries = (courseRow?.outlineOrder ?? []).filter(
-    (id) => !existingTenantModules.some((m) => m.sourcePlatformCourseModuleId && m.id === id) && !platformDerivedModuleIds.has(id),
-  );
-  const outlineOrder = [...platformModules.map((pm) => moduleIdMap.get(pm.id)!), ...tenantOnlyOutlineEntries];
-  await tenantDb.update(courses).set({ outlineOrder }).where(eq(courses.id, courseId));
-
-  const platformItems = await tenantDb
-    .select()
-    .from(platformCourseContentItems)
-    .where(eq(platformCourseContentItems.platformCourseId, platformCourseId))
-    .orderBy(platformCourseContentItems.position);
-  const platformItemIds = new Set(platformItems.map((i) => i.id));
-
-  // Content items belonging to a module this apply just reconciled (kept or newly inserted) — a
-  // module-less standalone tenant item is out of scope for platform reconciliation (platform content
-  // items are always module-scoped, per clonePlatformCourseIntoTenant's own doc comment).
+  const sourceItemIds = new Set(snapshot.items.map((i) => i.id));
   const reconciledTenantModuleIds = new Set(moduleIdMap.values());
   const allTenantItems = await tenantDb.select().from(contentItems).where(eq(contentItems.courseId, courseId));
-  const relevantTenantItems = allTenantItems.filter((i) => i.moduleId && reconciledTenantModuleIds.has(i.moduleId));
+  // Lessons this apply is responsible for: anything that came from the marketplace, plus anything inside a
+  // module it just reconciled. A tenant-authored lesson elsewhere is out of scope.
+  const relevantTenantItems = allTenantItems.filter(
+    (i) => i.sourcePlatformCourseContentItemId || (i.moduleId && reconciledTenantModuleIds.has(i.moduleId)),
+  );
   const tenantItemBySourceId = new Map(
     relevantTenantItems.filter((i) => i.sourcePlatformCourseContentItemId).map((i) => [i.sourcePlatformCourseContentItemId!, i]),
   );
 
   for (const tenantItem of relevantTenantItems) {
-    if (!tenantItem.sourcePlatformCourseContentItemId || platformItemIds.has(tenantItem.sourcePlatformCourseContentItemId)) continue;
+    if (!tenantItem.sourcePlatformCourseContentItemId || sourceItemIds.has(tenantItem.sourcePlatformCourseContentItemId)) continue;
     await tenantDb.delete(fileAttachments).where(and(eq(fileAttachments.entityType, "content_item"), eq(fileAttachments.entityId, tenantItem.id)));
     await tenantDb.delete(contentItems).where(eq(contentItems.id, tenantItem.id));
   }
 
-  for (const pi of platformItems) {
-    const tenantModuleId = moduleIdMap.get(pi.platformCourseModuleId);
-    if (!tenantModuleId) continue;
+  const itemIdMap = new Map<string, string>();
+  for (const item of snapshot.items) {
+    const tenantModuleId = item.moduleId ? moduleIdMap.get(item.moduleId) : null;
+    if (item.moduleId && !tenantModuleId) continue;
 
-    const platformAttachments = await tenantDb
-      .select()
-      .from(platformFileAttachments)
-      .where(and(eq(platformFileAttachments.entityType, "platform_content_item"), eq(platformFileAttachments.entityId, pi.id), eq(platformFileAttachments.status, "ready")));
-
-    const existingTenantItem = tenantItemBySourceId.get(pi.id);
+    const existing = tenantItemBySourceId.get(item.id);
     let tenantItemId: string;
-    if (existingTenantItem) {
+    if (existing) {
       await tenantDb
         .update(contentItems)
         .set({
-          title: pi.title,
-          description: pi.description,
-          payload: pi.payload,
-          position: pi.position,
-          moduleId: tenantModuleId,
+          title: item.title,
+          description: item.description,
+          payload: item.payload,
+          position: item.position,
+          moduleId: tenantModuleId ?? null,
           updatedByUserId: userId,
           updatedAt: new Date(),
         })
-        .where(eq(contentItems.id, existingTenantItem.id));
-      tenantItemId = existingTenantItem.id;
+        .where(eq(contentItems.id, existing.id));
+      tenantItemId = existing.id;
       await tenantDb.delete(fileAttachments).where(and(eq(fileAttachments.entityType, "content_item"), eq(fileAttachments.entityId, tenantItemId)));
     } else {
-      const [newItem] = await tenantDb
+      const [created] = await tenantDb
         .insert(contentItems)
         .values({
           tenantId,
           courseId,
-          moduleId: tenantModuleId,
-          type: pi.type,
-          title: pi.title,
-          description: pi.description,
-          payload: pi.payload,
-          position: pi.position,
+          moduleId: tenantModuleId ?? null,
+          type: item.type,
+          title: item.title,
+          description: item.description,
+          payload: item.payload,
+          position: item.position,
           status: "published",
-          sourcePlatformCourseContentItemId: pi.id,
+          sourcePlatformCourseContentItemId: item.id,
           createdByUserId: userId,
         })
         .returning();
-      tenantItemId = newItem.id;
+      tenantItemId = created.id;
     }
-
-    for (const attachment of platformAttachments) {
-      await tenantDb.insert(fileAttachments).values({
-        tenantId,
-        entityType: "content_item",
-        entityId: tenantItemId,
-        kind: attachment.kind,
-        fileName: attachment.fileName,
-        contentType: attachment.contentType,
-        sizeBytes: attachment.sizeBytes,
-        storageKey: attachment.storageKey,
-        url: attachment.url,
-        status: "ready",
-        createdByUserId: userId,
-      });
+    itemIdMap.set(item.id, tenantItemId);
+    for (const a of snapshot.attachmentsByItem.get(item.id) ?? []) {
+      await tenantDb.insert(fileAttachments).values(attachmentValues(tenantId, userId, "content_item", tenantItemId, a));
     }
   }
 
+  // Rebuild the outline: marketplace-derived entries first (in the source's order), then the tenant's own
+  // top-level entries in their prior relative order.
+  const [courseRow] = await tenantDb.select({ outlineOrder: courses.outlineOrder }).from(courses).where(eq(courses.id, courseId));
+  const derived = new Set([...moduleIdMap.values(), ...itemIdMap.values()]);
+  const sourceDerivedBefore = new Set([
+    ...existingTenantModules.filter((m) => m.sourcePlatformCourseModuleId).map((m) => m.id),
+    ...allTenantItems.filter((i) => i.sourcePlatformCourseContentItemId).map((i) => i.id),
+  ]);
+  const tenantOnly = (courseRow?.outlineOrder ?? []).filter((id) => !derived.has(id) && !sourceDerivedBefore.has(id));
+  const outlineOrder = [
+    ...snapshotOutline(snapshot)
+      .map((id) => moduleIdMap.get(id) ?? itemIdMap.get(id))
+      .filter((id): id is string => Boolean(id)),
+    ...tenantOnly,
+  ];
+  await tenantDb.update(courses).set({ outlineOrder }).where(eq(courses.id, courseId));
+
   await tenantDb
     .update(marketplaceSelections)
-    .set({ appliedPlatformCourseVersion: platformCourse.version, updatedAt: new Date() })
+    .set({ appliedPlatformCourseVersion: source.version, updatedAt: new Date() })
     .where(eq(marketplaceSelections.id, selectionId));
 }

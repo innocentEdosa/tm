@@ -35,6 +35,9 @@ export const RESERVED_SUBDOMAINS: readonly string[] = [
   "billing",
   "security",
   "webmail",
+  // The hidden Platform workspace that owns marketplace courses (platform-workspace/). Reserving it keeps it
+  // out of tenant routing and out of provisioning, so no company can ever sign in to, or claim, it.
+  "platform-workspace",
 ];
 
 export function isReservedSubdomain(label: string): boolean {

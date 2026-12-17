@@ -4,6 +4,7 @@ import { CalendarClock, ExternalLink } from "lucide-react";
 import type { ContentItem } from "@/lib/course-api-types";
 import ScormEmbed from "./scorm-embed";
 import UploadedVideoEmbed from "./uploaded-video-embed";
+import { ProtectedVideo } from "@/app/_shared/protected-video";
 import QuizPlayer from "./quiz-player";
 import InteractiveContentPlayer from "./interactive-content-player";
 import ScenarioContentPlayer from "./scenario-content-player";
@@ -72,7 +73,7 @@ export default function LessonMedia({
           />
         );
       }
-      return <video controls src={url} onEnded={onVideoEnded} className="aspect-video w-full bg-black" />;
+      return <ProtectedVideo src={url} onEnded={onVideoEnded} />;
     }
 
     case "article":

@@ -8,8 +8,9 @@ import { ArrowRight, Check, ChevronLeft, Eye } from "lucide-react";
 import { Badge, Button, Input, RepeatableFieldList, AiFieldAssist } from "@tm/ui";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { SubdomainProvider, useSubdomain } from "@/lib/subdomain-context";
+import { useStudioMode } from "@/lib/studio-mode";
 import { CourseEditorApiProvider, useCourseEditorApi } from "@/lib/course-editor-context";
-import { tenantCourseEditorApi, type CourseEditorApi } from "@/lib/course-editor-adapter";
+import { tenantCourseEditorApi, platformCourseEditorApi, type CourseEditorApi } from "@/lib/course-editor-adapter";
 import type { CourseStatus, DeliveryMode, DurationUnit, TenantFile } from "@/lib/course-api-types";
 import { fetchCourseSourceContext, buildCourseDescriptionHtml, type CourseSource } from "@/lib/course-source-context";
 import { stripHtmlTags, splitSuggestionToList } from "@/lib/ai-suggestion-format";
@@ -119,8 +120,11 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
   const subdomain = useSubdomain();
   const queryClient = useQueryClient();
   const api = useCourseEditorApi();
+  const { mode, paths, hasAssignments } = useStudioMode();
+  // Course assignment is a tenant concept; the marketplace course has no tenant to assign it to.
+  const steps = hasAssignments ? STEPS : STEPS.filter((step) => step.id !== "settings");
 
-  const [currentStep, setCurrentStep] = useState(() => Math.max(0, STEPS.findIndex((step) => step.id === initialStep)));
+  const [currentStep, setCurrentStep] = useState(() => Math.max(0, steps.findIndex((step) => step.id === initialStep)));
   // Set immediately when editing an existing course; otherwise set the first time any autosave (or
   // the image upload) actually creates the draft — Curriculum and Settings (both reused from the
   // existing tabbed editor) need a real id to fetch/mutate against.
@@ -170,7 +174,7 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
   });
   const course = courseQuery.data;
 
-  const lastStep = STEPS.length - 1;
+  const lastStep = steps.length - 1;
 
   // "Create course" from an approved Training Request / TNA response: pre-fill the new course's title and
   // description from it. The description editor is uncontrolled (`defaultValue`), so bumping
@@ -378,7 +382,7 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
     setError(null);
     try {
       await tenantFetch(`/courses/${courseId}`, { method: "PATCH", subdomain, body: { status: "active" } });
-      router.push("/studio/contents");
+      router.push(paths.list);
     } catch (err) {
       setError((err as Error).message);
       setSubmitting(false);
@@ -405,11 +409,11 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
           <div className="flex items-center py-4 pl-6">
             <button
               type="button"
-              onClick={() => router.push("/studio/contents")}
+              onClick={() => router.push(paths.list)}
               className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm font-medium text-secondary hover:text-primary"
             >
               <ChevronLeft className="h-4 w-4" />
-              Courses
+              {mode === "platform" ? "Course Marketplace" : "Courses"}
             </button>
           </div>
 
@@ -422,7 +426,7 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
             </div>
             <div className="overflow-x-auto">
               <div className="flex min-w-max items-center">
-                {STEPS.map((step, index) => {
+                {steps.map((step, index) => {
                   // Curriculum/Settings reuse the real editor components, which need a courseId to
                   // fetch against — those two stay disabled until "Course Overview" has created the draft.
                   const locked = index >= 2 && !courseId;
@@ -455,7 +459,7 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
                           {step.label}
                         </span>
                       </button>
-                      {index < STEPS.length - 1 && (
+                      {index < steps.length - 1 && (
                         <span className={`mx-3 mb-3 h-px w-8 shrink-0 self-center sm:w-16 ${completed ? "bg-cta" : "bg-border"}`} aria-hidden="true" />
                       )}
                     </div>
@@ -467,10 +471,10 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
 
           <div className="flex items-center justify-end gap-3 py-4 pr-6">
             {course && <Badge variant={STATUS_BADGE_VARIANT[course.status]}>{STATUS_LABEL[course.status]}</Badge>}
-            {course && courseId && (
+            {course && courseId && paths.preview && (
               <button
                 type="button"
-                onClick={() => router.push(`/studio/contents/${courseId}/preview`)}
+                onClick={() => router.push(paths.preview!(courseId))}
                 className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-secondary hover:bg-slate-100 hover:text-primary"
               >
                 <Eye className="h-4 w-4" />
@@ -772,7 +776,7 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
 
         {currentStep === 2 && courseId && <CurriculumShell courseId={courseId} readOnly={false} />}
 
-        {currentStep === 3 && courseId && <SettingsTab courseId={courseId} readOnly={false} />}
+        {hasAssignments && currentStep === 3 && courseId && <SettingsTab courseId={courseId} readOnly={false} />}
       </main>
 
       {/* A full-width bar fixed to the viewport bottom — stays visible while scrolling regardless of
@@ -837,7 +841,7 @@ function CreateCourseInner({ existingCourseId, source, initialStep }: { existing
  * (`(dashboard-shell)/studio/contents/[courseId]/*`) is intentionally left in place, unchanged.
  */
 export default function CreateCourseClient({ subdomain, courseId, source, initialStep }: { subdomain: string; courseId?: string; source?: CourseSource; initialStep?: string }) {
-  const api = tenantCourseEditorApi(subdomain);
+  const api = useStudioMode().mode === "platform" ? platformCourseEditorApi() : tenantCourseEditorApi(subdomain);
   return (
     <SubdomainProvider subdomain={subdomain}>
       <CourseEditorApiProvider api={api}>

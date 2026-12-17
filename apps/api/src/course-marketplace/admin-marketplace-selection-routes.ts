@@ -1,11 +1,12 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, desc, eq } from "drizzle-orm";
 import { requireSuperAdminSession } from "../platform-auth/require-super-admin-session";
-import { marketplaceSelections, platformCourses } from "../db/schema/platform-courses";
+import { marketplaceSelections } from "../db/schema/platform-courses";
 import { tenants } from "../db/schema/tenants";
 import { users } from "../db/schema/users";
 import { withTenantConnection } from "../db/with-tenant-connection";
 import { clonePlatformCourseIntoTenant } from "./clone-platform-course";
+import { readCatalogSnapshot, readCatalogTitles } from "./workspace-catalog";
 
 interface ResolveBody {
   decision?: "paid" | "rejected";
@@ -41,7 +42,6 @@ const adminMarketplaceSelectionRoutes: FastifyPluginAsync = async (fastify) => {
           tenantId: marketplaceSelections.tenantId,
           tenantName: tenants.name,
           platformCourseId: marketplaceSelections.platformCourseId,
-          platformCourseTitle: platformCourses.title,
           status: marketplaceSelections.status,
           requestedByUserId: marketplaceSelections.requestedByUserId,
           requestedByName: users.fullName,
@@ -51,12 +51,13 @@ const adminMarketplaceSelectionRoutes: FastifyPluginAsync = async (fastify) => {
         })
         .from(marketplaceSelections)
         .innerJoin(tenants, eq(tenants.id, marketplaceSelections.tenantId))
-        .innerJoin(platformCourses, eq(platformCourses.id, marketplaceSelections.platformCourseId))
         .innerJoin(users, eq(users.id, marketplaceSelections.requestedByUserId))
         .where(and(...conditions))
         .orderBy(desc(marketplaceSelections.requestedAt));
 
-      return { success: true, data: rows };
+      // Titles live in the Platform workspace, which a cross-tenant query can't read (row-level security).
+      const titles = await readCatalogTitles(fastify.pg.pool, [...new Set(rows.map((r) => r.platformCourseId))]);
+      return { success: true, data: rows.map((r) => ({ ...r, platformCourseTitle: titles.get(r.platformCourseId) ?? null })) };
     },
   );
 
@@ -85,13 +86,13 @@ const adminMarketplaceSelectionRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(200).send({ success: true, data: updated });
       }
 
+      const snapshot = await readCatalogSnapshot(fastify.pg.pool, selection.platformCourseId);
+      if (!snapshot) {
+        return reply.code(404).send({ success: false, message: "Marketplace course not found or not active" });
+      }
       const courseId = await withTenantConnection(fastify.pg.pool, selection.tenantId, (tenantDb) =>
-        clonePlatformCourseIntoTenant(tenantDb, selection.tenantId, selection.platformCourseId, selection.requestedByUserId),
+        clonePlatformCourseIntoTenant(tenantDb, selection.tenantId, snapshot, selection.requestedByUserId),
       );
-
-      // Course Marketplace Updates (spec 032) — the platform course's version *at the moment of this
-      // clone*, same reasoning as the free-course immediate-select path (tenant-marketplace-routes.ts).
-      const [platformCourse] = await fastify.db.select({ version: platformCourses.version }).from(platformCourses).where(eq(platformCourses.id, selection.platformCourseId));
 
       const [updated] = await request.superAdminDb!
         .update(marketplaceSelections)
@@ -101,7 +102,8 @@ const adminMarketplaceSelectionRoutes: FastifyPluginAsync = async (fastify) => {
           resolvedBySuperAdminId: request.superAdmin!.id,
           resolvedAt: new Date(),
           updatedAt: new Date(),
-          appliedPlatformCourseVersion: platformCourse?.version ?? 1,
+          // The version at the moment of this clone, so it starts "caught up" rather than flagged for an update.
+          appliedPlatformCourseVersion: snapshot.course.version,
         })
         .where(eq(marketplaceSelections.id, id))
         .returning();

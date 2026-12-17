@@ -1,16 +1,22 @@
 import type { FastifyPluginAsync } from "fastify";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { requireTenantUserSession } from "../tenant-auth/require-tenant-user-session";
 import { requirePermission } from "../permissions/require-permission";
-import { platformCourses, marketplaceSelections, platformFileAttachments } from "../db/schema/platform-courses";
+import { marketplaceSelections, platformCourseMeta } from "../db/schema/platform-courses";
 import { courses } from "../db/schema/courses";
-import { getPlatformCourseCurriculum } from "../platform-courses/platform-course-curriculum";
 import { clonePlatformCourseIntoTenant, applyPlatformCourseUpdateToTenant } from "./clone-platform-course";
+import {
+  listActiveCatalogCourses,
+  readCatalogSnapshot,
+  toCurriculum,
+  type CatalogCourse,
+  type CatalogFilters,
+} from "./workspace-catalog";
 import { toResponseRows as toCourseResponseRows } from "../courses/tenant-course-routes";
 import * as storage from "../storage/storage";
 
-function toSummary(row: typeof platformCourses.$inferSelect, alreadySelected: boolean, courseImageUrl: string | null) {
+function toSummary(row: CatalogCourse, alreadySelected: boolean, courseImageUrl: string | null) {
   return {
     id: row.id,
     title: row.title,
@@ -25,37 +31,8 @@ function toSummary(row: typeof platformCourses.$inferSelect, alreadySelected: bo
   };
 }
 
-/** Batch version of the single-course image lookup below — the browse-list route needs one
- * presigned URL per card without an N+1 round trip per course, same batching shape as
- * `platform-course-routes.ts`'s own `toResponseRows` (Super Admin course list). */
-async function batchResolveCourseImageUrls(db: Db, platformCourseIds: string[]): Promise<Map<string, string>> {
-  const urlByCourseId = new Map<string, string>();
-  if (platformCourseIds.length === 0 || !storage.isStorageConfigured()) return urlByCourseId;
-
-  const rows = await db
-    .select({ entityId: platformFileAttachments.entityId, storageKey: platformFileAttachments.storageKey, createdAt: platformFileAttachments.createdAt })
-    .from(platformFileAttachments)
-    .where(
-      and(
-        eq(platformFileAttachments.entityType, "platform_course"),
-        inArray(platformFileAttachments.entityId, platformCourseIds),
-        eq(platformFileAttachments.status, "ready"),
-      ),
-    )
-    .orderBy(desc(platformFileAttachments.createdAt));
-
-  const latestKeyByCourseId = new Map<string, string>();
-  for (const row of rows) {
-    if (!latestKeyByCourseId.has(row.entityId) && row.storageKey) {
-      latestKeyByCourseId.set(row.entityId, row.storageKey);
-    }
-  }
-  await Promise.all(
-    Array.from(latestKeyByCourseId.entries()).map(async ([courseId, key]) => {
-      urlByCourseId.set(courseId, await storage.createPresignedDownloadUrl(key));
-    }),
-  );
-  return urlByCourseId;
+async function presign(key: string | null | undefined): Promise<string | null> {
+  return key && storage.isStorageConfigured() ? storage.createPresignedDownloadUrl(key) : null;
 }
 
 /** contracts/course-marketplace-api.md. Every route requires `requireTenantUserSession()` +
@@ -81,33 +58,21 @@ const tenantMarketplaceRoutes: FastifyPluginAsync = async (fastify) => {
     "/tenant/course-marketplace",
     { preHandler: [requireTenantUserSession(), requirePermission("course.manage")] },
     async (request) => {
-      const conditions = [eq(platformCourses.status, "active")];
-      if (request.query.category) {
-        conditions.push(eq(platformCourses.categoryName, request.query.category));
-      }
-      if (request.query.deliveryMode) {
-        conditions.push(eq(platformCourses.deliveryMode, request.query.deliveryMode));
-      }
-      if (request.query.search) {
-        conditions.push(sql`${platformCourses.title} ILIKE ${`%${request.query.search}%`}`);
-      }
-      if (request.query.cost === "free") {
-        conditions.push(sql`(${platformCourses.cost} is null or ${platformCourses.cost} = 0)`);
-      } else if (request.query.cost === "paid") {
-        conditions.push(sql`${platformCourses.cost} > 0`);
-      }
-
-      const rows = await fastify.db
-        .select()
-        .from(platformCourses)
-        .where(and(...conditions))
-        .orderBy(desc(platformCourses.createdAt));
+      const filters: CatalogFilters = {
+        search: request.query.search,
+        category: request.query.category,
+        deliveryMode: request.query.deliveryMode,
+        cost: request.query.cost,
+      };
+      const { rows, imageKeyByCourse } = await listActiveCatalogCourses(fastify.pg.pool, filters);
 
       const selectedByCourse = await activeSelectionsByPlatformCourse(request.tenantDb, request.user!.tenantId);
-      const imageUrlByCourse = await batchResolveCourseImageUrls(fastify.db, rows.map((r) => r.id));
+      const urls = new Map<string, string | null>(
+        await Promise.all(rows.map(async (r) => [r.id, await presign(imageKeyByCourse.get(r.id))] as const)),
+      );
       return {
         success: true,
-        data: rows.map((r) => toSummary(r, selectedByCourse.has(r.id), imageUrlByCourse.get(r.id) ?? null)),
+        data: rows.map((r) => toSummary(r, selectedByCourse.has(r.id), urls.get(r.id) ?? null)),
       };
     },
   );
@@ -119,27 +84,14 @@ const tenantMarketplaceRoutes: FastifyPluginAsync = async (fastify) => {
     "/tenant/course-marketplace/:platformCourseId",
     { preHandler: [requireTenantUserSession(), requirePermission("course.manage")] },
     async (request, reply) => {
-      const [existing] = await fastify.db.select().from(platformCourses).where(eq(platformCourses.id, request.params.platformCourseId));
-      if (!existing || existing.status !== "active") {
+      const snapshot = await readCatalogSnapshot(fastify.pg.pool, request.params.platformCourseId);
+      if (!snapshot) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
+      const existing = snapshot.course;
 
       const selectedByCourse = await activeSelectionsByPlatformCourse(request.tenantDb, request.user!.tenantId);
-      const curriculum = await getPlatformCourseCurriculum(fastify.db, existing.id);
-
-      const [image] = await fastify.db
-        .select({ storageKey: platformFileAttachments.storageKey })
-        .from(platformFileAttachments)
-        .where(
-          and(
-            eq(platformFileAttachments.entityType, "platform_course"),
-            eq(platformFileAttachments.entityId, existing.id),
-            eq(platformFileAttachments.status, "ready"),
-          ),
-        )
-        .orderBy(desc(platformFileAttachments.createdAt))
-        .limit(1);
-      const courseImageUrl = image?.storageKey && storage.isStorageConfigured() ? await storage.createPresignedDownloadUrl(image.storageKey) : null;
+      const courseImageUrl = await presign(snapshot.courseImage?.storageKey);
 
       return {
         success: true,
@@ -148,7 +100,7 @@ const tenantMarketplaceRoutes: FastifyPluginAsync = async (fastify) => {
           selectionStatus: selectedByCourse.get(existing.id) ?? null,
           learningObjectives: existing.learningObjectives,
           requirements: existing.requirements,
-          modules: curriculum,
+          modules: toCurriculum(snapshot),
         },
       };
     },
@@ -160,17 +112,18 @@ const tenantMarketplaceRoutes: FastifyPluginAsync = async (fastify) => {
     { preHandler: [requireTenantUserSession(), requirePermission("course.manage")] },
     async (request, reply) => {
       const { platformCourseId } = request.params;
-      const [platformCourse] = await fastify.db.select().from(platformCourses).where(eq(platformCourses.id, platformCourseId));
-      if (!platformCourse || platformCourse.status !== "active") {
+      const snapshot = await readCatalogSnapshot(fastify.pg.pool, platformCourseId);
+      if (!snapshot) {
         return reply.code(404).send({ success: false, message: "Not found" });
       }
+      const platformCourse = snapshot.course;
 
       const tenantId = request.user!.tenantId;
       const isFree = platformCourse.cost === null || Number(platformCourse.cost) === 0;
 
       try {
         if (isFree) {
-          const courseId = await clonePlatformCourseIntoTenant(request.tenantDb, tenantId, platformCourseId, request.user!.id);
+          const courseId = await clonePlatformCourseIntoTenant(request.tenantDb, tenantId, snapshot, request.user!.id);
           await request.tenantDb.insert(marketplaceSelections).values({
             tenantId,
             platformCourseId,
@@ -207,9 +160,9 @@ const tenantMarketplaceRoutes: FastifyPluginAsync = async (fastify) => {
    * tenant, or has no `fulfilled` selection. */
   async function resolveFulfilledSelection(tenantDb: Db, tenantId: string, courseId: string) {
     const [row] = await tenantDb
-      .select({ selection: marketplaceSelections, platformCourseVersion: platformCourses.version })
+      .select({ selection: marketplaceSelections, platformCourseVersion: platformCourseMeta.version })
       .from(marketplaceSelections)
-      .innerJoin(platformCourses, eq(platformCourses.id, marketplaceSelections.platformCourseId))
+      .innerJoin(platformCourseMeta, eq(platformCourseMeta.courseId, marketplaceSelections.platformCourseId))
       .where(
         and(
           eq(marketplaceSelections.tenantId, tenantId),
@@ -235,11 +188,17 @@ const tenantMarketplaceRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(422).send({ success: false, message: "No update is available for this course" });
       }
 
+      // Read the *current* published content (even if the marketplace course has since been archived —
+      // a tenant that already has it can still pull its last update).
+      const snapshot = await readCatalogSnapshot(fastify.pg.pool, found.selection.platformCourseId, { requireActive: false });
+      if (!snapshot) {
+        return reply.code(404).send({ success: false, message: "Not found" });
+      }
       await applyPlatformCourseUpdateToTenant(
         request.tenantDb,
         tenantId,
         courseId,
-        found.selection.platformCourseId,
+        snapshot,
         found.selection.id,
         request.user!.id,
       );

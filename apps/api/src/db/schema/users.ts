@@ -2,6 +2,7 @@ import { pgTable, uuid, text, boolean, integer, timestamp, unique, uniqueIndex, 
 import { sql } from "drizzle-orm";
 import { tenants } from "./tenants";
 import { departments } from "./departments";
+import { superAdmins } from "./super-admins";
 
 /**
  * The initial admin's account, created during provisioning (data-model.md `users`). Extended here
@@ -33,6 +34,8 @@ export const users = pgTable(
      * pre-existing trust model), and existing rows were backfilled by the migration. A phone-only member
      * has no email, so `createTeamMember` inserts NULL explicitly. */
     emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }).defaultNow(),
+    /** Only set on a Platform-workspace stand-in user: the Super Admin it represents (never signs in). */
+    platformSuperAdminId: uuid("platform_super_admin_id").references((): AnyPgColumn => superAdmins.id, { onDelete: "set null" }),
     passwordHash: text("password_hash"),
     mustChangePassword: boolean("must_change_password").notNull().default(false),
     otpExpiresAt: timestamp("otp_expires_at", { withTimezone: true }),

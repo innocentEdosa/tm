@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { tenants } from "../db/schema/tenants";
 import { TenantNotFoundError, TenantDeleteConfirmationMismatchError, TenantNotPendingDeletionError } from "./errors";
@@ -27,7 +27,7 @@ export async function deleteTenant(
   const [current] = await db
     .select({ name: tenants.name })
     .from(tenants)
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
 
   if (!current) {
     throw new TenantNotFoundError(`No tenant with id ${params.tenantId}`);
@@ -42,7 +42,7 @@ export async function deleteTenant(
   await db
     .update(tenants)
     .set({ deletionRequestedAt: now, deletionPurgeAt: purgeAt, updatedAt: now })
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
   await revokeTenantSessions(db, params.tenantId);
   await logTenantAction(db, { tenantId: params.tenantId, superAdminId: params.superAdminId, action: "delete" });
 
@@ -57,7 +57,7 @@ export async function recoverTenant(
   const [current] = await db
     .select({ deletionRequestedAt: tenants.deletionRequestedAt })
     .from(tenants)
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
 
   if (!current) {
     // Deliberately indistinguishable from "never existed" — a purged tenant leaves no row to tell
@@ -72,7 +72,7 @@ export async function recoverTenant(
   await db
     .update(tenants)
     .set({ deletionRequestedAt: null, deletionPurgeAt: null, updatedAt: new Date() })
-    .where(eq(tenants.id, params.tenantId));
+    .where(and(eq(tenants.id, params.tenantId), eq(tenants.isPlatformWorkspace, false)));
   await logTenantAction(db, {
     tenantId: params.tenantId,
     superAdminId: params.superAdminId,

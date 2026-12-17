@@ -1,47 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildTestServer } from "../helpers/test-server";
-import { seedTenant, seedUser, seedUserWithRole, seedSuperAdminSession } from "../helpers/fixtures";
+import { seedSuperAdminSession } from "../helpers/fixtures";
+import { createWorkspaceCourse, seedTenantWithCourseManage, type Headers, type Server } from "../helpers/marketplace-fixtures";
 import { closeTestPool } from "../helpers/pg";
 import { __setStorageClientForTesting } from "../../src/storage/storage";
 import { RecordingStorageClient } from "../unit/fixtures/recording-storage-client";
 import { R2StorageClient } from "../../src/storage/r2-client";
 
-type Server = Awaited<ReturnType<typeof buildTestServer>>;
-type Headers = Record<string, string>;
-
-async function createActivePlatformCourseWithCurriculum(server: Server, adminHeaders: Headers, categoryName = "Compliance") {
-  const created = await server.inject({
-    method: "POST",
-    url: "/admin/platform-courses",
-    headers: adminHeaders,
-    payload: { title: `Free Course ${randomUUID()}`, categoryName, deliveryMode: "self_paced", duration: { value: 20, unit: "minutes" }, cost: 0 },
+async function createActiveFreeCourseWithCurriculum(server: Server, adminHeaders: Headers, recording: RecordingStorageClient, category = "Compliance") {
+  const course = await createWorkspaceCourse(server, adminHeaders, {
+    title: `Free Course ${randomUUID()}`,
+    category,
+    durationMinutes: 20,
+    storage: recording,
+    modules: [
+      { title: "Module 1", items: [{ type: "article", title: "Item 1", payload: { body: "hello" }, attachment: { fileName: "handout.pdf", contentType: "application/pdf", sizeBytes: 512 } }] },
+      { title: "Module 2" },
+    ],
   });
-  const courseId = created.json().data.id;
-
-  const module1 = await server.inject({ method: "POST", url: `/admin/platform-courses/${courseId}/modules`, headers: adminHeaders, payload: { title: "Module 1" } });
-  const module2 = await server.inject({ method: "POST", url: `/admin/platform-courses/${courseId}/modules`, headers: adminHeaders, payload: { title: "Module 2" } });
-  const moduleId1 = module1.json().data.id;
-  const moduleId2 = module2.json().data.id;
-
-  const item = await server.inject({
-    method: "POST",
-    url: `/admin/platform-course-modules/${moduleId1}/content-items`,
-    headers: adminHeaders,
-    payload: { type: "article", title: "Item 1", payload: { body: "hello" } },
-  });
-  const itemId = item.json().data.id;
-
-  const upload = await server.inject({
-    method: "POST",
-    url: `/admin/platform-course-content-items/${itemId}/attachments`,
-    headers: adminHeaders,
-    payload: { fileName: "handout.pdf", contentType: "application/pdf", sizeBytes: 512 },
-  });
-
-  await server.inject({ method: "PATCH", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders, payload: { status: "active" } });
-
-  return { courseId, moduleId1, moduleId2, itemId, attachmentId: upload.json().data.id as string };
+  const item = course.modules[0].items[0];
+  return { courseId: course.courseId, itemId: item.id, attachmentId: item.attachmentId!, storageKey: item.storageKey! };
 }
 
 describe("course marketplace select — free course (spec 029 US4, FR-008/FR-009/FR-010)", () => {
@@ -63,23 +42,11 @@ describe("course marketplace select — free course (spec 029 US4, FR-008/FR-009
   it("clones course/modules/content-items on select, sharing the same storage_key for attachments (SC-005)", async () => {
     const { cookieHeader } = await seedSuperAdminSession();
     const adminHeaders = { cookie: cookieHeader };
-    const tenantId = randomUUID();
-    await seedTenant(tenantId);
-    const userId = randomUUID();
-    await seedUser(tenantId, userId);
-    await seedUserWithRole(tenantId, userId, ["course.manage"]);
-    const tenantHeaders = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
+    const { headers: tenantHeaders } = await seedTenantWithCourseManage();
 
     const server = await buildTestServer();
     try {
-      const { courseId, itemId, attachmentId } = await createActivePlatformCourseWithCurriculum(server, adminHeaders);
-      const storageKey = recording.uploadedKeys[0].key;
-      recording.simulateUpload(storageKey, 512);
-      await server.inject({
-        method: "POST",
-        url: `/admin/platform-file-attachments/${attachmentId}/confirm`,
-        headers: adminHeaders,
-      });
+      const { courseId } = await createActiveFreeCourseWithCurriculum(server, adminHeaders, recording);
 
       const selectResponse = await server.inject({
         method: "POST",
@@ -147,23 +114,18 @@ describe("course marketplace select — free course (spec 029 US4, FR-008/FR-009
   it("auto-creates a category by name for the tenant, and matches an existing one case-insensitively on a second course", async () => {
     const { cookieHeader } = await seedSuperAdminSession();
     const adminHeaders = { cookie: cookieHeader };
-    const tenantId = randomUUID();
-    await seedTenant(tenantId);
-    const userId = randomUUID();
-    await seedUser(tenantId, userId);
-    await seedUserWithRole(tenantId, userId, ["course.manage"]);
-    const tenantHeaders = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
+    const { headers: tenantHeaders } = await seedTenantWithCourseManage();
 
     const server = await buildTestServer();
     try {
       const unique = randomUUID().slice(0, 8);
       const categoryName = `New Category ${unique}`;
-      const { courseId } = await createActivePlatformCourseWithCurriculum(server, adminHeaders, categoryName);
+      const { courseId } = await createActiveFreeCourseWithCurriculum(server, adminHeaders, recording, categoryName);
       const select1 = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
       const course1 = await server.inject({ method: "GET", url: `/tenant/courses/${select1.json().data.courseId}`, headers: tenantHeaders });
       expect(course1.json().data.category.name).toBe(categoryName);
 
-      const { courseId: courseId2 } = await createActivePlatformCourseWithCurriculum(server, adminHeaders, categoryName.toUpperCase());
+      const { courseId: courseId2 } = await createActiveFreeCourseWithCurriculum(server, adminHeaders, recording, categoryName.toUpperCase());
       const select2 = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId2}/select`, headers: tenantHeaders });
       const course2 = await server.inject({ method: "GET", url: `/tenant/courses/${select2.json().data.courseId}`, headers: tenantHeaders });
       expect(course2.json().data.category.id).toBe(course1.json().data.category.id);
@@ -175,16 +137,11 @@ describe("course marketplace select — free course (spec 029 US4, FR-008/FR-009
   it("rejects a duplicate selection of the same platform course by the same tenant", async () => {
     const { cookieHeader } = await seedSuperAdminSession();
     const adminHeaders = { cookie: cookieHeader };
-    const tenantId = randomUUID();
-    await seedTenant(tenantId);
-    const userId = randomUUID();
-    await seedUser(tenantId, userId);
-    await seedUserWithRole(tenantId, userId, ["course.manage"]);
-    const tenantHeaders = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
+    const { headers: tenantHeaders } = await seedTenantWithCourseManage();
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithCurriculum(server, adminHeaders);
+      const { courseId } = await createActiveFreeCourseWithCurriculum(server, adminHeaders, recording);
       const first = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
       expect(first.statusCode).toBe(201);
 
@@ -195,26 +152,27 @@ describe("course marketplace select — free course (spec 029 US4, FR-008/FR-009
     }
   });
 
-  it("does not mutate the platform source after cloning", async () => {
+  it("does not mutate the marketplace source after cloning (clone is a separate course; editing it leaves the source untouched)", async () => {
     const { cookieHeader } = await seedSuperAdminSession();
     const adminHeaders = { cookie: cookieHeader };
-    const tenantId = randomUUID();
-    await seedTenant(tenantId);
-    const userId = randomUUID();
-    await seedUser(tenantId, userId);
-    await seedUserWithRole(tenantId, userId, ["course.manage"]);
-    const tenantHeaders = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
+    const { headers: tenantHeaders } = await seedTenantWithCourseManage();
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithCurriculum(server, adminHeaders);
-      const before = await server.inject({ method: "GET", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders });
+      const { courseId } = await createActiveFreeCourseWithCurriculum(server, adminHeaders, recording);
+      const source = () => server.inject({ method: "GET", url: `/platform-workspace/tenant/courses/${courseId}/curriculum`, headers: adminHeaders });
+      const before = await source();
 
-      await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
+      const select = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
+      const clonedCourseId = select.json().data.courseId as string;
+      expect(clonedCourseId).not.toBe(courseId);
+      await server.inject({ method: "PATCH", url: `/tenant/courses/${clonedCourseId}`, headers: tenantHeaders, payload: { title: "Tenant's own title" } });
 
-      const after = await server.inject({ method: "GET", url: `/admin/platform-courses/${courseId}`, headers: adminHeaders });
-      expect(after.json().data.title).toBe(before.json().data.title);
-      expect(after.json().data.modules).toEqual(before.json().data.modules);
+      const after = await source();
+      expect(after.json().data).toEqual(before.json().data);
+      const course = await server.inject({ method: "GET", url: `/platform-workspace/tenant/courses/${courseId}`, headers: adminHeaders });
+      expect(course.json().data.title).not.toBe("Tenant's own title");
+      expect(course.json().data.status).toBe("active");
     } finally {
       await server.close();
     }
@@ -223,16 +181,11 @@ describe("course marketplace select — free course (spec 029 US4, FR-008/FR-009
   it("rejects selection for a tenant user lacking course.manage", async () => {
     const { cookieHeader } = await seedSuperAdminSession();
     const adminHeaders = { cookie: cookieHeader };
-    const tenantId = randomUUID();
-    await seedTenant(tenantId);
-    const userId = randomUUID();
-    await seedUser(tenantId, userId);
-    await seedUserWithRole(tenantId, userId, ["course.view"]);
-    const tenantHeaders = { "x-test-user-id": userId, "x-test-tenant-id": tenantId };
+    const { headers: tenantHeaders } = await seedTenantWithCourseManage(["course.view"]);
 
     const server = await buildTestServer();
     try {
-      const { courseId } = await createActivePlatformCourseWithCurriculum(server, adminHeaders);
+      const { courseId } = await createActiveFreeCourseWithCurriculum(server, adminHeaders, recording);
       const response = await server.inject({ method: "POST", url: `/tenant/course-marketplace/${courseId}/select`, headers: tenantHeaders });
       expect(response.statusCode).toBe(403);
     } finally {
