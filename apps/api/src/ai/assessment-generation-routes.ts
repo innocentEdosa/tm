@@ -402,7 +402,7 @@ async function runGenerationJob({
 function describeAiError(err: unknown): string {
   if (err instanceof AiNotConfiguredError) return "AI is not available right now.";
   if (err instanceof AiTimeoutError) return "The AI took too long to respond. Try again.";
-  if (err instanceof AiProviderError) return "The AI provider returned an error.";
+  if (err instanceof AiProviderError) return "Something went wrong while generating this assessment.";
   if (err instanceof ToolNotFoundError) return err.message;
   if (err instanceof ToolPermissionDeniedError) return err.message;
   if (err instanceof ToolAlreadyResolvedError) return err.message;

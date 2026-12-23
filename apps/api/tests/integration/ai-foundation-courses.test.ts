@@ -735,6 +735,8 @@ describe("AI Foundation — create_course_lesson payload validation (defense in 
     external_import: { url: "https://example.com/scorm.zip", sourceType: "scorm" },
     test: {},
     assignment: {},
+    interactive: {},
+    scenario: {},
   };
 
   for (const [type, payload] of Object.entries(validPayloadByType)) {

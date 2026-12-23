@@ -294,6 +294,7 @@ export default function TenantConsolePage() {
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetResult, setResetResult] = useState<{ member: MemberRow; password: string } | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [inviteNotice, setInviteNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
   // Bulk-upload members from the Tenant Console, same capability a tenant admin already has from
   // Settings → Team — reuses the exact same multi-step modal (`app/_shared/team-bulk-import-modal.tsx`)
@@ -432,6 +433,24 @@ export default function TenantConsolePage() {
       setResetTarget(null);
     },
     onError: (err: Error) => setResetError(err.message || "Couldn't reach the server. Try again."),
+  });
+
+  const resendInviteMutation = useMutation({
+    mutationFn: async (member: MemberRow) => {
+      const res = await fetch(`${API_BASE}/tenants/${tenantId}/members/${member.id}/resend-invite`, { method: "POST", credentials: "include" });
+      const json = (await res.json()) as ApiResponse<{ email: string; sms: string }>;
+      if (!res.ok || !json.success) throw new Error(json.message ?? "Couldn't resend this invitation. Try again.");
+      return { member, result: json.data };
+    },
+    onSuccess: ({ member, result }) => {
+      const channels = [result.email === "sent" ? "email" : null, result.sms === "sent" ? "text message" : null].filter(Boolean).join(" and ");
+      const partial = result.email === "failed" || result.sms === "failed" || result.sms === "unavailable";
+      setInviteNotice({
+        kind: "success",
+        text: `Invitation re-sent to ${member.fullName} by ${channels}.${partial ? " One channel couldn't be delivered." : ""}`,
+      });
+    },
+    onError: (err: Error) => setInviteNotice({ kind: "error", text: err.message || "Couldn't reach the server. Try again." }),
   });
 
   function submitReset() {
@@ -1060,6 +1079,11 @@ export default function TenantConsolePage() {
 
       {tab === "members" && (
         <div className="mt-6">
+          {inviteNotice && (
+            <div role={inviteNotice.kind === "error" ? "alert" : "status"} className={`mb-4 ${inviteNotice.kind === "error" ? "banner-error" : "rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800"}`}>
+              {inviteNotice.text}
+            </div>
+          )}
           <div className="flex items-start justify-between gap-4">
             <Input
               className="flex-1"
@@ -1135,6 +1159,20 @@ export default function TenantConsolePage() {
                           <Button type="button" variant="outline" onClick={() => openEditMember(member)}>
                             Edit
                           </Button>
+                          {member.accountStatus === "invited" && !member.archived && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              isLoading={resendInviteMutation.isPending && resendInviteMutation.variables?.id === member.id}
+                              disabled={resendInviteMutation.isPending}
+                              onClick={() => {
+                                setInviteNotice(null);
+                                resendInviteMutation.mutate(member);
+                              }}
+                            >
+                              Resend Invite
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="outline"

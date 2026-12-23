@@ -33,7 +33,7 @@ export function describeJobError(err: unknown): string {
   if (err instanceof DraftGenerationError) return err.message;
   if (err instanceof AiNotConfiguredError) return "AI isn't available right now. Try again later.";
   if (err instanceof AiTimeoutError) return "The AI took too long to respond. Try again.";
-  if (err instanceof AiProviderError) return "The AI provider returned an error. Try again in a moment.";
+  if (err instanceof AiProviderError) return "Something went wrong. Try again in a moment.";
   return "Something went wrong while generating. Try again.";
 }
 

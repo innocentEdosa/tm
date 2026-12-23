@@ -5,6 +5,7 @@ import { getTenantDepartments } from "./get-tenant-departments";
 import { getTenantRoles, getPermissionCatalog } from "./get-tenant-roles";
 import { getTenantMembers } from "./get-tenant-members";
 import { resetMemberPassword } from "./reset-member-password";
+import { resendMemberInvite, MemberAlreadyActiveError } from "./resend-member-invite";
 import { addTenantMember, type AddTenantMemberInput } from "./add-tenant-member";
 import { editTenantMember, type EditTenantMemberInput } from "./edit-tenant-member";
 import { createTenantBulkImportJob, listTenantBulkImportJobs, getTenantBulkImportJob } from "./bulk-import-tenant-members";
@@ -557,6 +558,31 @@ const superAdminTenantConsoleRoutes: FastifyPluginAsync = async (fastify) => {
       } catch (err) {
         if (err instanceof MemberNotFoundError) {
           return reply.code(404).send({ success: false, message: "Member not found" });
+        }
+        throw err;
+      }
+    },
+  );
+
+  // POST /tenants/:id/members/:memberId/resend-invite — re-sends a not-yet-activated member's invitation.
+  fastify.post<{ Params: { id: string; memberId: string } }>(
+    "/tenants/:id/members/:memberId/resend-invite",
+    { preHandler: [requireSuperAdminSession] },
+    async (request, reply) => {
+      try {
+        const result = await resendMemberInvite(
+          request.superAdminDb!,
+          { tenantId: request.params.id, memberId: request.params.memberId, superAdminId: request.superAdmin!.id },
+          request.log,
+        );
+        if (result.email !== "sent" && result.sms !== "sent") {
+          return reply.code(502).send({ success: false, message: "The invitation couldn't be sent. Check the email and SMS settings and try again.", data: result });
+        }
+        return { success: true, data: result };
+      } catch (err) {
+        if (err instanceof MemberNotFoundError) return reply.code(404).send({ success: false, message: "Member not found" });
+        if (err instanceof MemberAlreadyActiveError) {
+          return reply.code(409).send({ success: false, message: "This member has already activated their account." });
         }
         throw err;
       }

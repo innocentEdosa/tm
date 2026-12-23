@@ -212,8 +212,15 @@ function validateLessonPayload(type: string, payload: Record<string, unknown> | 
       if (typeof p.url !== "string" || !p.url.trim()) fail("payload.url is required for external_import content");
       if (typeof p.sourceType !== "string" || !p.sourceType.trim()) fail("payload.sourceType is required for external_import content");
       break;
-    // test/assignment: validateContentItemPayload requires nothing at all — the actual
-    // question/task content is authored later in the course editor, not generated here.
+    // test/assignment/interactive/scenario: validateContentItemPayload requires nothing at all —
+    // the actual question/block/branching content is authored later, either in the course editor
+    // or (for interactive/scenario) via generate_course_structure's own per-lesson generation.
+    case "interactive":
+      if (p.body !== undefined && typeof p.body !== "string") fail("payload.body must be a string for interactive content");
+      break;
+    case "scenario":
+      if (p.body !== undefined && typeof p.body !== "string") fail("payload.body must be a string for scenario content");
+      break;
   }
 }
 
@@ -222,9 +229,9 @@ const createCourseLessonInput = z
     courseId: z.string().uuid().describe("The course this lesson belongs to."),
     moduleId: z.string().uuid().optional().describe("The module to place this lesson in — resolve this via list_course_modules first if the user referred to the module by name. Omit only to add it as a standalone, top-level lesson not part of any module."),
     type: z
-      .enum(["video", "article", "live_class", "test", "assignment", "external_import"])
+      .enum(["video", "article", "live_class", "test", "assignment", "external_import", "interactive", "scenario"])
       .describe(
-        "The lesson's content type — each requires specific payload fields: video needs payload.url; article needs payload.body or payload.externalUrl; live_class needs payload.scheduledAt; external_import needs payload.url and payload.sourceType; test and assignment need no payload fields at all yet.",
+        "The lesson's content type — each requires specific payload fields: video needs payload.url; article needs payload.body or payload.externalUrl; live_class needs payload.scheduledAt; external_import needs payload.url and payload.sourceType; test, assignment, interactive, and scenario need no payload fields at all yet (their real content — questions, interactive blocks, or a branching scenario — is authored afterward in the course editor, not by this tool).",
       ),
     title: z.string(),
     description: z.string().optional(),
@@ -241,7 +248,7 @@ registerTool({
   resource: "lesson",
   operation: "create",
   description:
-    "Add a NEW lesson (content item) to a course, either inside a specific module or as a standalone top-level lesson. Pick the content type that matches what the user actually asked for and supply exactly that type's required payload fields (video needs payload.url; article needs payload.body or payload.externalUrl; live_class needs payload.scheduledAt; external_import needs payload.url and payload.sourceType; test/assignment need no payload). If the user wants to rename, rewrite, or otherwise edit an EXISTING lesson (even one you just created and know the id of), use update_course_lesson instead — calling this on an existing lesson would create a duplicate, not edit it. Mutating — requires human confirmation.",
+    "Add a NEW lesson (content item) to a course, either inside a specific module or as a standalone top-level lesson. Pick the content type that matches what the user actually asked for and supply exactly that type's required payload fields (video needs payload.url; article needs payload.body or payload.externalUrl; live_class needs payload.scheduledAt; external_import needs payload.url and payload.sourceType; test/assignment/interactive/scenario need no payload). interactive and scenario create an empty shell lesson of that type (no blocks/branching yet) — for a whole new interactive or scenario-based course with real generated content, prefer generate_course_structure instead, which can populate each lesson's interactiveBlocks/scenario directly. If the user wants to rename, rewrite, or otherwise edit an EXISTING lesson (even one you just created and know the id of), use update_course_lesson instead — calling this on an existing lesson would create a duplicate, not edit it. Mutating — requires human confirmation.",
   inputSchema: createCourseLessonInput,
   requiredPermissions: ["course.manage"],
   mutating: true,
@@ -820,8 +827,10 @@ registerTool({
         throw new Error(`Lesson "${existing.data.title}" has no scheduled date yet — set one through the course editor before generating an agenda for it.`);
       }
       payload = { ...currentPayload, agenda: input.liveClassAgenda };
-    } else {
+    } else if (existing.data.type === "test" || existing.data.type === "assignment") {
       throw new Error(`Lesson "${existing.data.title}" is a ${existing.data.type} lesson — generate_lesson_content only supports article, video, and live_class. Use update_assessment to change its questions (or generate_assessment to create a brand-new assessment).`);
+    } else {
+      throw new Error(`Lesson "${existing.data.title}" is a ${existing.data.type} lesson — generate_lesson_content only supports article, video, and live_class. Editing interactive/scenario content isn't supported yet; use the course editor directly.`);
     }
 
     const result = await CourseService.updateLesson(ctx, input.lessonId, {

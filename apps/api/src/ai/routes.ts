@@ -35,7 +35,7 @@ export function sendAiError(reply: FastifyReply, err: unknown) {
   if (err instanceof ToolExpiredError) return reply.code(410).send({ success: false, message: err.message });
   if (err instanceof AiNotConfiguredError) return reply.code(503).send({ success: false, message: "AI is not available right now." });
   if (err instanceof AiTimeoutError) return reply.code(504).send({ success: false, message: "The AI took too long to respond. Try again." });
-  if (err instanceof AiProviderError) return reply.code(502).send({ success: false, message: "The AI provider returned an error." });
+  if (err instanceof AiProviderError) return reply.code(502).send({ success: false, message: "Something went wrong. Please try again." });
   throw err;
 }
 
