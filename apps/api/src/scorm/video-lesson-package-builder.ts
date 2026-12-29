@@ -2,7 +2,7 @@ import AdmZip from "adm-zip";
 import { buildSingleScoManifest, escapeXml } from "./scorm-manifest-template";
 
 /**
- * Builds a minimal, self-authored SCORM 1.2 package wrapping one AI-generated avatar video — the
+ * Builds a minimal, self-authored SCORM 1.2 package wrapping one AI-generated illustrated video — the
  * bridge between `invokeVideoGenerate`'s raw rendered mp4 and this codebase's existing SCORM
  * pipeline (`package-importer.ts`'s `importPackage`), chosen because neither HeyGen nor Synthesia
  * exposes SCORM export through their API (both are manual, web-app-only, tier-gated features — see

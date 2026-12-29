@@ -25,6 +25,8 @@ import { Card, Button, Input } from "@tm/ui";
 import { FormRenderer, useEffectiveForm, type FieldRendererProps, type FormRendererHandle } from "@tm/form-builder";
 import { tenantFetch } from "@/lib/tenant-api-client";
 import { requestFieldAssist } from "@/lib/ai-field-assist";
+import { AiPageContextProvider } from "@/app/_shared/ai-assistant/ai-page-context";
+import { AiAssistantLauncher } from "@/app/_shared/ai-assistant/ai-assistant-launcher";
 import DepartmentPicker, { type DepartmentRef } from "./department-picker";
 import BusinessObjectiveCategoryCombobox from "./business-objective-category-combobox";
 
@@ -438,85 +440,88 @@ export default function BusinessObjectiveForm({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50">
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-white px-8 py-4">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            aria-label="Back to Business Objectives"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-50 hover:text-primary"
-            onClick={backToList}
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </button>
-          <h1 className="shell-page-header-title text-xl">
-            {isEditing ? "Edit Business Objective" : "Add Business Objective"}
-          </h1>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" onClick={backToList}>
-            Cancel
-          </Button>
-          <Button isLoading={saveMutation.isPending} onClick={handleSubmit}>
-            {isEditing ? "Save changes" : "Add objective"}
-          </Button>
-        </div>
-      </header>
-
-      <main className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-8 py-8 lg:grid-cols-[1fr_320px]">
-        <Card className="space-y-5 p-6">
-          {formError && <div className="banner-error">{formError}</div>}
-
-          <BoFieldContext.Provider value={boFieldContextValue}>
-            <FormRenderer
-              ref={formRendererRef}
-              form={effectiveForm}
-              values={rendererValues}
-              onChange={handleFieldChange}
-              onSubmit={() => {}}
-              errors={customFieldErrors}
-              fieldRenderers={BUSINESS_OBJECTIVE_FIELD_RENDERERS}
-              hideActions
-              subdomain={subdomain}
-              aiAssist={
-                effectiveForm?.aiEnabled
-                  ? {
-                      generate: (field, mode, context) =>
-                        requestFieldAssist(
-                          { source: "form-builder", formKey: FORM_KEY, fieldKey: field.fieldKey, mode, existingValue: (rendererValues as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
-                          subdomain,
-                        ),
-                    }
-                  : undefined
-              }
-            />
-          </BoFieldContext.Provider>
-        </Card>
-
-        <Card className="h-fit space-y-4 p-6">
-          <div className="flex items-center gap-2">
-            <Lightbulb className="h-5 w-5 text-cta" />
-            <h2 className="text-base font-semibold text-primary">Strategic Context</h2>
+    <AiPageContextProvider value={{ formKey: FORM_KEY }}>
+      <div className="flex min-h-screen flex-col bg-slate-50">
+        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-white px-8 py-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              aria-label="Back to Business Objectives"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-secondary hover:bg-slate-50 hover:text-primary"
+              onClick={backToList}
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+            <h1 className="shell-page-header-title text-xl">
+              {isEditing ? "Edit Business Objective" : "Add Business Objective"}
+            </h1>
           </div>
-          <p className="text-sm text-secondary">
-            Company objectives set the direction for the organization — they shape how teams
-            prioritize their work and where resources go each quarter.
-          </p>
-          <p className="text-sm text-secondary">
-            <span className="font-medium text-primary">Training alignment:</span> when a training
-            request is submitted, it should map to one of these active objectives, so L&amp;D
-            investment can be traced back to a measurable business outcome.
-          </p>
-          <div className="banner-info">
-            <p className="mb-1.5 font-medium">Best practices</p>
-            <ul className="list-disc space-y-1 pl-4">
-              <li>Keep titles specific and actionable.</li>
-              <li>Make the success metric measurable, not aspirational.</li>
-              <li>Review active objectives regularly to keep them relevant.</li>
-            </ul>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={backToList}>
+              Cancel
+            </Button>
+            <Button isLoading={saveMutation.isPending} onClick={handleSubmit}>
+              {isEditing ? "Save changes" : "Add objective"}
+            </Button>
           </div>
-        </Card>
-      </main>
-    </div>
+        </header>
+
+        <main className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-8 py-8 lg:grid-cols-[1fr_320px]">
+          <Card className="space-y-5 p-6">
+            {formError && <div className="banner-error">{formError}</div>}
+
+            <BoFieldContext.Provider value={boFieldContextValue}>
+              <FormRenderer
+                ref={formRendererRef}
+                form={effectiveForm}
+                values={rendererValues}
+                onChange={handleFieldChange}
+                onSubmit={() => {}}
+                errors={customFieldErrors}
+                fieldRenderers={BUSINESS_OBJECTIVE_FIELD_RENDERERS}
+                hideActions
+                subdomain={subdomain}
+                aiAssist={
+                  effectiveForm?.aiEnabled
+                    ? {
+                        generate: (field, mode, context) =>
+                          requestFieldAssist(
+                            { source: "form-builder", formKey: FORM_KEY, fieldKey: field.fieldKey, mode, existingValue: (rendererValues as Record<string, unknown>)[field.fieldKey] as string | undefined, context },
+                            subdomain,
+                          ),
+                      }
+                    : undefined
+                }
+              />
+            </BoFieldContext.Provider>
+          </Card>
+
+          <Card className="h-fit space-y-4 p-6">
+            <div className="flex items-center gap-2">
+              <Lightbulb className="h-5 w-5 text-cta" />
+              <h2 className="text-base font-semibold text-primary">Strategic Context</h2>
+            </div>
+            <p className="text-sm text-secondary">
+              Company objectives set the direction for the organization — they shape how teams
+              prioritize their work and where resources go each quarter.
+            </p>
+            <p className="text-sm text-secondary">
+              <span className="font-medium text-primary">Training alignment:</span> when a training
+              request is submitted, it should map to one of these active objectives, so L&amp;D
+              investment can be traced back to a measurable business outcome.
+            </p>
+            <div className="banner-info">
+              <p className="mb-1.5 font-medium">Best practices</p>
+              <ul className="list-disc space-y-1 pl-4">
+                <li>Keep titles specific and actionable.</li>
+                <li>Make the success metric measurable, not aspirational.</li>
+                <li>Review active objectives regularly to keep them relevant.</li>
+              </ul>
+            </div>
+          </Card>
+        </main>
+      </div>
+      <AiAssistantLauncher subdomain={subdomain} />
+    </AiPageContextProvider>
   );
 }

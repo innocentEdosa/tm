@@ -1477,6 +1477,90 @@
       "when": 1797115988950,
       "tag": "0210_file_attachments_storage_reference_check",
       "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1797116048950,
+      "tag": "0211_ai_usage_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1797116108950,
+      "tag": "0212_rls_ai_usage_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1797116168950,
+      "tag": "0213_super_admin_full_access_ai_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 214,
+      "version": "7",
+      "when": 1797116228950,
+      "tag": "0214_lock_ai_usage_foundation_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 215,
+      "version": "7",
+      "when": 1797116288950,
+      "tag": "0215_seed_tenant_ai_configs",
+      "breakpoints": true
+    },
+    {
+      "idx": 216,
+      "version": "7",
+      "when": 1797116348950,
+      "tag": "0216_seed_ai_usage_view_permission",
+      "breakpoints": true
+    },
+    {
+      "idx": 217,
+      "version": "7",
+      "when": 1797116408950,
+      "tag": "0217_ai_usage_period_notification_threshold",
+      "breakpoints": true
+    },
+    {
+      "idx": 218,
+      "version": "7",
+      "when": 1797116468950,
+      "tag": "0218_ai_quota_adjustments_super_admin_fk_set_null",
+      "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "7",
+      "when": 1797116528950,
+      "tag": "0219_ai_usage_monetary_and_temporary_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "7",
+      "when": 1797116588950,
+      "tag": "0220_ai_token_reservations_estimated_cost",
+      "breakpoints": true
+    },
+    {
+      "idx": 221,
+      "version": "7",
+      "when": 1797116648950,
+      "tag": "0221_video_generation_durable_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 222,
+      "version": "7",
+      "when": 1797116708950,
+      "tag": "0222_video_budget_and_projected_cost",
+      "breakpoints": true
     }
   ]
 }

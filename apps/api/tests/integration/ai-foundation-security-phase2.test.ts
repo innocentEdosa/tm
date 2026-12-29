@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildTestServer } from "../helpers/test-server";
 import { seedTenant, seedUser, seedUserWithRole, seedSuperAdminSession } from "../helpers/fixtures";
-import { withTenantDb, closeTestPool } from "../helpers/pg";
+import { withTenantDb, closeTestPool, getTestPool } from "../helpers/pg";
 import { formFields } from "../../src/db/schema/custom-fields";
 import { aiConversations } from "../../src/db/schema/ai";
 import { invokeTool, confirmToolExecution, ToolPermissionDeniedError, ToolNotFoundError, type ToolInvocationResult } from "../../src/ai/execution-state-machine";
@@ -35,7 +35,7 @@ async function runInOwnTransaction<T>(tenantId: string, userId: string, fn: (ctx
   let caught: unknown;
   const result = await withTenantDb(tenantId, async (db) => {
     try {
-      return await fn({ tenantId, userId, db });
+      return await fn({ tenantId, userId, db, pool: getTestPool() });
     } catch (err) {
       caught = err;
       return undefined as T;

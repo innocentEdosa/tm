@@ -97,7 +97,66 @@ interface FieldRow {
   isSystem: boolean;
 }
 
-type Tab = "company" | "departments" | "roles" | "members" | "forms";
+interface AiUsageFeatureBreakdown {
+  feature: string;
+  tokens: number;
+}
+
+interface AiUsageUserBreakdown {
+  userId: string | null;
+  tokens: number;
+}
+
+interface AiUsagePeriodSummary {
+  periodStart: string;
+  periodEnd: string;
+  tokensConsumed: number;
+  tokenAllowance: number | null;
+  unlimited: boolean;
+}
+
+interface AiQuotaAdjustmentRow {
+  id: string;
+  adjustedBySuperAdminId: string | null;
+  previousAllowance: number | null;
+  newAllowance: number | null;
+  previousUnlimited: boolean | null;
+  newUnlimited: boolean | null;
+  temporaryIncreaseTokens: number | null;
+  temporaryIncreaseExpiresAt: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+interface AiUsageDetail {
+  enabled: boolean;
+  enforcementMode: "tracking_only" | "enforced";
+  unlimited: boolean;
+  tokenAllowance: number | null;
+  tokensConsumed: number;
+  tokensReserved: number;
+  totalCostUsd: number | null;
+  monetarySpendLimitUsd: number | null;
+  /** Video lessons are billed per render, not in tokens, so they have their own model pin and monthly budget. */
+  videoModel: string | null;
+  videoBudgetUsd: number | null;
+  /** This month's video spend plus in-flight jobs at their projected cost. */
+  videoCommittedUsd: number;
+  videoCostUsd: number;
+  videoJobs: number;
+  costConsumedUsd: number;
+  costReservedUsd: number;
+  temporaryIncreaseTokens: number;
+  temporaryIncreaseExpiresAt: string | null;
+  periodStart: string;
+  periodEnd: string;
+  breakdownByFeature: AiUsageFeatureBreakdown[];
+  breakdownByUser: AiUsageUserBreakdown[];
+  history: AiUsagePeriodSummary[];
+  adjustments: AiQuotaAdjustmentRow[];
+}
+
+type Tab = "company" | "departments" | "roles" | "members" | "forms" | "ai-usage";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "company", label: "Company" },
@@ -105,6 +164,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "roles", label: "Roles" },
   { id: "members", label: "Members" },
   { id: "forms", label: "Forms" },
+  { id: "ai-usage", label: "AI Usage" },
 ];
 
 function statusBadgeVariant(status: string): "success" | "accent" | "neutral" | "warning" {
@@ -415,6 +475,122 @@ export default function TenantConsolePage() {
 
   function loadFormFields(formKey: string) {
     queryClient.invalidateQueries({ queryKey: ["tenant-console-form-fields", tenantId, formKey] });
+  }
+
+  // AI Usage Foundation Phase 3 — mirrors the forms tab's query/mutation shape exactly.
+  const aiUsageQuery = useQuery({
+    queryKey: ["tenant-console-ai-usage", tenantId],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE}/tenants/${tenantId}/ai-usage`, { credentials: "include", cache: "no-store" });
+      const json = (await res.json()) as ApiResponse<AiUsageDetail>;
+      return json.data ?? null;
+    },
+    enabled: tab === "ai-usage",
+  });
+  const aiUsage = aiUsageQuery.data ?? null;
+
+  const [aiConfigForm, setAiConfigForm] = useState<{
+    enabled: boolean;
+    enforcementMode: "tracking_only" | "enforced";
+    unlimited: boolean;
+    tokenAllowance: string;
+    monetarySpendLimitUsd: string;
+    videoModel: string;
+    videoBudgetUsd: string;
+    reason: string;
+  } | null>(null);
+  const [aiConfigFormError, setAiConfigFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (aiUsage && !aiConfigForm) {
+      setAiConfigForm({
+        enabled: aiUsage.enabled,
+        enforcementMode: aiUsage.enforcementMode,
+        unlimited: aiUsage.unlimited,
+        tokenAllowance: aiUsage.tokenAllowance !== null ? String(aiUsage.tokenAllowance) : "",
+        monetarySpendLimitUsd: aiUsage.monetarySpendLimitUsd !== null ? String(aiUsage.monetarySpendLimitUsd) : "",
+        videoModel: aiUsage.videoModel ?? "",
+        videoBudgetUsd: aiUsage.videoBudgetUsd !== null ? String(aiUsage.videoBudgetUsd) : "",
+        reason: "",
+      });
+    }
+    // Re-sync whenever a fresh read lands after a save, so the form reflects the just-applied
+    // values (including the reason field clearing) rather than staying on stale local edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiUsage?.enabled, aiUsage?.enforcementMode, aiUsage?.unlimited, aiUsage?.tokenAllowance, aiUsage?.monetarySpendLimitUsd, aiUsage?.videoModel, aiUsage?.videoBudgetUsd]);
+
+  const aiConfigMutation = useMutation({
+    mutationFn: async () => {
+      if (!aiConfigForm) return;
+      const payload = {
+        enabled: aiConfigForm.enabled,
+        enforcementMode: aiConfigForm.enforcementMode,
+        unlimited: aiConfigForm.unlimited,
+        tokenAllowance: aiConfigForm.unlimited ? null : Number(aiConfigForm.tokenAllowance),
+        monetarySpendLimitUsd: aiConfigForm.monetarySpendLimitUsd.trim() ? Number(aiConfigForm.monetarySpendLimitUsd) : null,
+        videoModel: aiConfigForm.videoModel || null,
+        videoBudgetUsd: aiConfigForm.videoBudgetUsd.trim() ? Number(aiConfigForm.videoBudgetUsd) : null,
+        reason: aiConfigForm.reason.trim() || undefined,
+      };
+      const res = await fetch(`${API_BASE}/tenants/${tenantId}/ai-config`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as ApiResponse<unknown>;
+      if (!res.ok || !json.success) throw new Error(json.message ?? "Couldn't save these AI usage settings. Try again.");
+    },
+    onSuccess: () => {
+      setAiConfigForm(null); // re-seeded from the fresh read below once it lands
+      queryClient.invalidateQueries({ queryKey: ["tenant-console-ai-usage", tenantId] });
+    },
+    onError: (err: Error) => setAiConfigFormError(err.message || "Couldn't reach the server. Try again."),
+  });
+
+  function submitAiConfigForm() {
+    if (!aiConfigForm) return;
+    if (!aiConfigForm.unlimited && (!aiConfigForm.tokenAllowance.trim() || Number(aiConfigForm.tokenAllowance) <= 0)) {
+      setAiConfigFormError("Enter a positive monthly token allowance, or mark usage as unlimited.");
+      return;
+    }
+    setAiConfigFormError(null);
+    aiConfigMutation.mutate();
+  }
+
+  const [temporaryIncreaseForm, setTemporaryIncreaseForm] = useState({ tokens: "", expiresInHours: "24", reason: "" });
+  const [temporaryIncreaseError, setTemporaryIncreaseError] = useState<string | null>(null);
+
+  const temporaryIncreaseMutation = useMutation({
+    mutationFn: async () => {
+      const payload = {
+        tokens: Number(temporaryIncreaseForm.tokens),
+        expiresInHours: Number(temporaryIncreaseForm.expiresInHours),
+        reason: temporaryIncreaseForm.reason.trim() || undefined,
+      };
+      const res = await fetch(`${API_BASE}/tenants/${tenantId}/ai-config/temporary-increase`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as ApiResponse<unknown>;
+      if (!res.ok || !json.success) throw new Error(json.message ?? "Couldn't grant this temporary increase. Try again.");
+    },
+    onSuccess: () => {
+      setTemporaryIncreaseForm({ tokens: "", expiresInHours: "24", reason: "" });
+      queryClient.invalidateQueries({ queryKey: ["tenant-console-ai-usage", tenantId] });
+    },
+    onError: (err: Error) => setTemporaryIncreaseError(err.message || "Couldn't reach the server. Try again."),
+  });
+
+  function submitTemporaryIncreaseForm() {
+    if (!temporaryIncreaseForm.tokens.trim() || Number(temporaryIncreaseForm.tokens) <= 0) {
+      setTemporaryIncreaseError("Enter a positive number of tokens.");
+      return;
+    }
+    setTemporaryIncreaseError(null);
+    temporaryIncreaseMutation.mutate();
   }
 
   const resetMutation = useMutation({
@@ -1282,6 +1458,236 @@ export default function TenantConsolePage() {
               </table>
             )}
           </div>
+        </div>
+      )}
+
+      {tab === "ai-usage" && (
+        <div className="mt-6 space-y-6">
+          {aiUsageQuery.isLoading && <p className="text-sm text-slate-600">Loading…</p>}
+          {aiUsage && aiConfigForm && (
+            <>
+              <div className="rounded-lg border border-border p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-slate-600">Current period ({aiUsage.periodStart} – {aiUsage.periodEnd})</p>
+                    <p className="font-heading text-xl font-bold text-primary">
+                      {aiUsage.tokensConsumed.toLocaleString()} tokens consumed
+                      {aiUsage.tokensReserved > 0 ? ` (+${aiUsage.tokensReserved.toLocaleString()} in progress)` : ""}
+                      {!aiUsage.unlimited ? ` of ${(aiUsage.tokenAllowance ?? 0).toLocaleString()}` : " (unlimited)"}
+                    </p>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Est. cost this period: {aiUsage.totalCostUsd === null ? "unknown" : `$${aiUsage.totalCostUsd.toFixed(4)}`}
+                      {aiUsage.monetarySpendLimitUsd !== null ? ` of $${aiUsage.monetarySpendLimitUsd.toFixed(2)} limit` : ""}
+                    </p>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Video this month: ${aiUsage.videoCostUsd.toFixed(2)} spent across {aiUsage.videoJobs} {aiUsage.videoJobs === 1 ? "lesson" : "lessons"}
+                      {aiUsage.videoBudgetUsd !== null
+                        ? ` · $${aiUsage.videoCommittedUsd.toFixed(2)} of $${aiUsage.videoBudgetUsd.toFixed(2)} budget committed (incl. in-progress)`
+                        : " · no budget set"}
+                    </p>
+                    {aiUsage.temporaryIncreaseTokens > 0 && aiUsage.temporaryIncreaseExpiresAt && (
+                      <p className="mt-1 text-sm text-accent">
+                        +{aiUsage.temporaryIncreaseTokens.toLocaleString()} temporary tokens, expires {new Date(aiUsage.temporaryIncreaseExpiresAt).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
+                  <Badge variant={aiUsage.enforcementMode === "enforced" ? "warning" : "neutral"}>{aiUsage.enforcementMode}</Badge>
+                </div>
+
+                {aiUsage.breakdownByFeature.length > 0 && (
+                  <div className="mt-4">
+                    <p className="field-label">By feature</p>
+                    <div className="mt-2 space-y-1">
+                      {aiUsage.breakdownByFeature.map((row) => (
+                        <div key={row.feature} className="flex items-center justify-between text-sm">
+                          <span className="text-slate-600">{row.feature}</span>
+                          <span className="font-medium text-primary">{row.tokens.toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {aiUsage.breakdownByUser.length > 0 && (
+                  <div className="mt-4">
+                    <p className="field-label">By user</p>
+                    <div className="mt-2 space-y-1">
+                      {aiUsage.breakdownByUser.map((row) => (
+                        <div key={row.userId ?? "unknown"} className="flex items-center justify-between text-sm">
+                          <span className="text-slate-600">{row.userId ?? "Unknown"}</span>
+                          <span className="font-medium text-primary">{row.tokens.toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-border p-4">
+                <p className="font-heading text-sm font-bold tracking-wide text-primary uppercase">Configure AI usage</p>
+                {aiConfigFormError && <p className="banner-error mt-3">{aiConfigFormError}</p>}
+                <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="flex items-center gap-2 text-sm text-primary">
+                    <input
+                      type="checkbox"
+                      checked={aiConfigForm.enabled}
+                      onChange={(e) => setAiConfigForm({ ...aiConfigForm, enabled: e.target.checked })}
+                    />
+                    AI features enabled
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-primary">
+                    <input
+                      type="checkbox"
+                      checked={aiConfigForm.unlimited}
+                      onChange={(e) => setAiConfigForm({ ...aiConfigForm, unlimited: e.target.checked })}
+                    />
+                    Unlimited usage
+                  </label>
+                  <div>
+                    <label className="field-label" htmlFor="ai-enforcement-mode">
+                      Enforcement
+                    </label>
+                    <select
+                      id="ai-enforcement-mode"
+                      className="field-input"
+                      value={aiConfigForm.enforcementMode}
+                      onChange={(e) => setAiConfigForm({ ...aiConfigForm, enforcementMode: e.target.value as "tracking_only" | "enforced" })}
+                    >
+                      <option value="tracking_only">Tracking only (never blocks)</option>
+                      <option value="enforced">Enforced (blocks once exhausted)</option>
+                    </select>
+                  </div>
+                  <Input
+                    label="Monthly token allowance"
+                    type="number"
+                    min={1}
+                    disabled={aiConfigForm.unlimited}
+                    value={aiConfigForm.tokenAllowance}
+                    onChange={(e) => setAiConfigForm({ ...aiConfigForm, tokenAllowance: e.target.value })}
+                  />
+                  <Input
+                    label="Monthly spending limit ($, optional)"
+                    type="number"
+                    step="any"
+                    min={0}
+                    value={aiConfigForm.monetarySpendLimitUsd}
+                    onChange={(e) => setAiConfigForm({ ...aiConfigForm, monetarySpendLimitUsd: e.target.value })}
+                  />
+                  <Input
+                    label="Monthly video budget ($, optional)"
+                    type="number"
+                    step="any"
+                    min={0}
+                    value={aiConfigForm.videoBudgetUsd}
+                    onChange={(e) => setAiConfigForm({ ...aiConfigForm, videoBudgetUsd: e.target.value })}
+                  />
+                  <div>
+                    <label className="field-label" htmlFor="ai-video-model">
+                      Video model
+                    </label>
+                    <select id="ai-video-model" className="field-input" value={aiConfigForm.videoModel} onChange={(e) => setAiConfigForm({ ...aiConfigForm, videoModel: e.target.value })}>
+                      <option value="">Platform default</option>
+                      <option value="minimax-h3-max-turbo">MiniMax H3 Max Turbo — 768p (~$0.04/s)</option>
+                      <option value="minimax-h3-max-turbo-480p">MiniMax H3 Max Turbo — 480p, cheapest (~$0.025/s)</option>
+                      <option value="kling-2.5-turbo">Kling 2.5 Turbo Pro (image-to-video)</option>
+                      <option value="hailuo-2.3">MiniMax Hailuo 2.3 Standard (image-to-video)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="mt-4">
+                  <label className="field-label" htmlFor="ai-config-reason">
+                    Reason (optional, recorded in the adjustment history below)
+                  </label>
+                  <textarea
+                    id="ai-config-reason"
+                    className="field-input"
+                    rows={2}
+                    value={aiConfigForm.reason}
+                    onChange={(e) => setAiConfigForm({ ...aiConfigForm, reason: e.target.value })}
+                  />
+                </div>
+                <div className="mt-4 flex justify-end">
+                  <Button type="button" onClick={submitAiConfigForm} isLoading={aiConfigMutation.isPending}>
+                    Save
+                  </Button>
+                </div>
+              </div>
+
+              {!aiUsage.unlimited && (
+                <div className="rounded-lg border border-border p-4">
+                  <p className="font-heading text-sm font-bold tracking-wide text-primary uppercase">Grant temporary increase</p>
+                  <p className="mt-1 text-sm text-slate-500">Adds to this period's allowance only — reverts automatically once it expires.</p>
+                  {temporaryIncreaseError && <p className="banner-error mt-3">{temporaryIncreaseError}</p>}
+                  <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <Input
+                      label="Extra tokens"
+                      type="number"
+                      min={1}
+                      value={temporaryIncreaseForm.tokens}
+                      onChange={(e) => setTemporaryIncreaseForm({ ...temporaryIncreaseForm, tokens: e.target.value })}
+                    />
+                    <Input
+                      label="Expires in (hours)"
+                      type="number"
+                      min={1}
+                      value={temporaryIncreaseForm.expiresInHours}
+                      onChange={(e) => setTemporaryIncreaseForm({ ...temporaryIncreaseForm, expiresInHours: e.target.value })}
+                    />
+                    <Input
+                      label="Reason (optional)"
+                      value={temporaryIncreaseForm.reason}
+                      onChange={(e) => setTemporaryIncreaseForm({ ...temporaryIncreaseForm, reason: e.target.value })}
+                    />
+                  </div>
+                  <div className="mt-4 flex justify-end">
+                    <Button type="button" variant="secondary" onClick={submitTemporaryIncreaseForm} isLoading={temporaryIncreaseMutation.isPending}>
+                      Grant
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {aiUsage.history.length > 0 && (
+                <div className="rounded-lg border border-border p-4">
+                  <p className="font-heading text-sm font-bold tracking-wide text-primary uppercase">Monthly history</p>
+                  <div className="mt-2 space-y-1">
+                    {aiUsage.history.map((period) => (
+                      <div key={period.periodStart} className="flex items-center justify-between text-sm">
+                        <span className="text-slate-600">{period.periodStart}</span>
+                        <span className="font-medium text-primary">
+                          {period.tokensConsumed.toLocaleString()} {period.unlimited ? "tokens" : `/ ${(period.tokenAllowance ?? 0).toLocaleString()} tokens`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {aiUsage.adjustments.length > 0 && (
+                <div className="rounded-lg border border-border p-4">
+                  <p className="font-heading text-sm font-bold tracking-wide text-primary uppercase">Adjustment history</p>
+                  <div className="mt-2 space-y-2">
+                    {aiUsage.adjustments.map((adj) => (
+                      <div key={adj.id} className="text-sm text-slate-600">
+                        <span>{new Date(adj.createdAt).toLocaleString()} — </span>
+                        {adj.temporaryIncreaseTokens ? (
+                          <span>
+                            Temporary +{adj.temporaryIncreaseTokens.toLocaleString()} tokens, expires{" "}
+                            {adj.temporaryIncreaseExpiresAt ? new Date(adj.temporaryIncreaseExpiresAt).toLocaleString() : "—"}
+                          </span>
+                        ) : (
+                          <span>
+                            {adj.previousUnlimited ? "unlimited" : (adj.previousAllowance ?? 0).toLocaleString()} → {adj.newUnlimited ? "unlimited" : (adj.newAllowance ?? 0).toLocaleString()}
+                          </span>
+                        )}
+                        {adj.reason && <span className="italic"> ({adj.reason})</span>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 

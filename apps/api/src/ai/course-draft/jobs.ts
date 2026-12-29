@@ -3,7 +3,8 @@ import type { Pool } from "pg";
 import { and, eq, inArray } from "drizzle-orm";
 import { aiCourseDraftLessons, aiCourseDrafts } from "../../db/schema/ai-course-drafts";
 import { withTenantConnection } from "../../db/with-tenant-connection";
-import { AiNotConfiguredError, AiProviderError, AiTimeoutError, invokeAi } from "../provider/invoke-ai";
+import { AiNotConfiguredError, AiProviderError, AiTimeoutError, invokeAi, type AiUsageContext } from "../provider/invoke-ai";
+import { AiUsageDisabledError, AiQuotaExceededError, AiMonetaryLimitExceededError, AiWorkflowBudgetExceededError } from "../usage/errors";
 import { DraftGenerationError, generateLessonContent, generateOutline } from "./generate";
 import { briefSchema, type CourseOutline, type LessonContent } from "./types";
 
@@ -31,13 +32,17 @@ export const STALE_AFTER_MS = 6 * 60 * 1000;
 
 export function describeJobError(err: unknown): string {
   if (err instanceof DraftGenerationError) return err.message;
+  if (err instanceof AiUsageDisabledError) return "Your organization's AI features are currently disabled. Contact your administrator for details.";
+  if (err instanceof AiQuotaExceededError) return "Your organization has reached its monthly AI usage limit. Please contact your administrator or try again when your allowance renews.";
+  if (err instanceof AiMonetaryLimitExceededError) return "Your organization has reached its monthly AI usage limit. Please contact your administrator or try again when your allowance renews.";
+  if (err instanceof AiWorkflowBudgetExceededError) return "This course generation used more AI resources than allowed and was stopped. Try a shorter course or fewer lessons.";
   if (err instanceof AiNotConfiguredError) return "AI isn't available right now. Try again later.";
   if (err instanceof AiTimeoutError) return "The AI took too long to respond. Try again.";
   if (err instanceof AiProviderError) return "Something went wrong. Try again in a moment.";
   return "Something went wrong while generating. Try again.";
 }
 
-async function extractImageText(image: { base64: string; mediaType: string }): Promise<string | null> {
+async function extractImageText(image: { base64: string; mediaType: string }, usage: AiUsageContext): Promise<string | null> {
   const result = await invokeAi(
     {
       messages: [
@@ -46,6 +51,7 @@ async function extractImageText(image: { base64: string; mediaType: string }): P
       ],
       maxTokens: 3000,
     },
+    usage,
     { timeoutMs: 90_000 },
   );
   const text = result.content?.trim();
@@ -67,9 +73,14 @@ export async function runOutlineJob(
     if (!draft || draft.status !== "outline_generating") return;
     const brief = briefSchema.parse(draft.brief);
 
+    // Every AI call this job makes — the image transcription step and the outline call itself —
+    // shares this draft's own id as `workflowId`, so the tenant AI Usage view can group them as one
+    // "course draft" operation even though each is its own `invokeAi` call/reservation.
+    const usageBase = { tenantId, userId: draft.userId, workflowId: draftId, pool: rt.pool };
+
     let sourceText = draft.sourceText;
     if (args.documentImage) {
-      sourceText = await extractImageText(args.documentImage);
+      sourceText = await extractImageText(args.documentImage, { ...usageBase, feature: "course_draft_document_extraction" });
       if (sourceText) {
         await withTenantConnection(rt.pool, tenantId, (db) => db.update(aiCourseDrafts).set({ sourceText, updatedAt: new Date() }).where(eq(aiCourseDrafts.id, draftId)));
       }
@@ -81,6 +92,7 @@ export async function runOutlineJob(
       sourceTruncated: draft.sourceTruncated,
       previousOutline: (draft.outline as CourseOutline | null) ?? null,
       revisionNote: args.revisionNote,
+      usage: { ...usageBase, feature: "course_draft_outline" },
     });
 
     await withTenantConnection(rt.pool, tenantId, (db) =>
@@ -127,6 +139,10 @@ export async function runContentJob(
     if (!draft?.outline) return;
     const brief = briefSchema.parse(draft.brief);
     const outline = draft.outline as CourseOutline;
+    // Shares this draft's own id as `workflowId` with the outline call above and every other
+    // lesson generated for it — each lesson is still its own `invokeAi` call/reservation (its own
+    // `operationId`, defaulted inside `invokeAi` itself).
+    const usage = { tenantId, userId: draft.userId, workflowId: draftId, feature: "course_draft_lesson", pool: rt.pool };
 
     const current = await withTenantConnection(rt.pool, tenantId, (db) =>
       db.select({ lessonKey: aiCourseDraftLessons.lessonKey, content: aiCourseDraftLessons.content }).from(aiCourseDraftLessons).where(and(eq(aiCourseDraftLessons.draftId, draftId), inArray(aiCourseDraftLessons.lessonKey, args.lessonKeys))),
@@ -146,6 +162,7 @@ export async function runContentJob(
           sourceTruncated: draft.sourceTruncated,
           note,
           currentContent: note ? (currentByKey.get(lessonKey) ?? null) : null,
+          usage,
         });
       } catch (err) {
         if (!(err instanceof DraftGenerationError)) rt.logger.error({ err, draftId, lessonKey }, "AI course draft: lesson generation failed");

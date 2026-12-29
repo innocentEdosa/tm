@@ -34,6 +34,7 @@ import {
   getTenantCustomFields,
   getMemberCustomFieldValues,
 } from "./get-tenant-custom-fields";
+import { getTenantAiUsage, editTenantAiConfig, grantTemporaryIncrease, type EditTenantAiConfigInput, type GrantTemporaryIncreaseInput } from "./manage-tenant-ai-usage";
 import {
   TenantNotFoundError,
   MemberNotFoundError,
@@ -47,6 +48,7 @@ import {
   DepartmentValidationError,
   DepartmentNameConflictError,
   FieldKeyConflictError,
+  AiConfigValidationError,
 } from "./errors";
 
 /**
@@ -583,6 +585,75 @@ const superAdminTenantConsoleRoutes: FastifyPluginAsync = async (fastify) => {
         if (err instanceof MemberNotFoundError) return reply.code(404).send({ success: false, message: "Member not found" });
         if (err instanceof MemberAlreadyActiveError) {
           return reply.code(409).send({ success: false, message: "This member has already activated their account." });
+        }
+        throw err;
+      }
+    },
+  );
+
+  // GET /tenants/:id/ai-usage — AI Usage Foundation Phase 3: current period, by-feature/by-user
+  // breakdown, monthly history, and the quota-adjustment audit trail for one tenant.
+  fastify.get<{ Params: { id: string } }>(
+    "/tenants/:id/ai-usage",
+    { preHandler: [requireSuperAdminSession] },
+    async (request, reply) => {
+      try {
+        const result = await getTenantAiUsage(request.server.pg.pool, request.superAdminDb!, request.params.id);
+        return { success: true, data: result };
+      } catch (err) {
+        if (err instanceof TenantNotFoundError) {
+          return reply.code(404).send({ success: false, message: "Tenant not found" });
+        }
+        throw err;
+      }
+    },
+  );
+
+  // PATCH /tenants/:id/ai-config — configures a tenant's AI usage: enabled/disabled, enforcement
+  // mode, monthly allowance or unlimited. Writes an `ai_quota_adjustments` audit row every time.
+  fastify.patch<{ Params: { id: string }; Body: EditTenantAiConfigInput }>(
+    "/tenants/:id/ai-config",
+    { preHandler: [requireSuperAdminSession] },
+    async (request, reply) => {
+      try {
+        const result = await editTenantAiConfig(request.server.pg.pool, request.superAdminDb!, {
+          tenantId: request.params.id,
+          superAdminId: request.superAdmin!.id,
+          input: request.body ?? {},
+        });
+        return { success: true, data: result };
+      } catch (err) {
+        if (err instanceof TenantNotFoundError) {
+          return reply.code(404).send({ success: false, message: "Tenant not found" });
+        }
+        if (err instanceof AiConfigValidationError) {
+          return reply.code(422).send({ success: false, message: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  // POST /tenants/:id/ai-config/temporary-increase — grants a time-limited addition to this
+  // tenant's current-period token allowance (spec section 5/9's "optional temporary quota
+  // increases"), reverted automatically (lazily, on the next usage-period resolve) once it expires.
+  fastify.post<{ Params: { id: string }; Body: GrantTemporaryIncreaseInput }>(
+    "/tenants/:id/ai-config/temporary-increase",
+    { preHandler: [requireSuperAdminSession] },
+    async (request, reply) => {
+      try {
+        const result = await grantTemporaryIncrease(request.server.pg.pool, request.superAdminDb!, {
+          tenantId: request.params.id,
+          superAdminId: request.superAdmin!.id,
+          input: request.body ?? ({} as GrantTemporaryIncreaseInput),
+        });
+        return reply.code(201).send({ success: true, data: result });
+      } catch (err) {
+        if (err instanceof TenantNotFoundError) {
+          return reply.code(404).send({ success: false, message: "Tenant not found" });
+        }
+        if (err instanceof AiConfigValidationError) {
+          return reply.code(422).send({ success: false, message: err.message });
         }
         throw err;
       }

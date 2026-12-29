@@ -4,20 +4,20 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer } from "../helpers/test-server";
 import { seedTenant, seedUser, seedUserWithRole } from "../helpers/fixtures";
-import { withTenantDb, closeTestPool } from "../helpers/pg";
+import { withTenantDb, closeTestPool, getTestPool } from "../helpers/pg";
 import type { Db } from "../../src/db/client";
 import type { AiProvider, ChatChunk, ChatInput, ChatResult } from "../../src/ai/provider/ai-provider";
 import { __setAiProviderForTesting } from "../../src/ai/provider/invoke-ai";
-import { __setVideoProviderForTesting } from "../../src/ai/provider/invoke-video";
-import type { GenerateVideoInput, VideoProvider, VideoStatusResult } from "../../src/ai/provider/video-provider";
+import { __setFalClientForTesting, type FalClient, type FalRequestRef } from "../../src/ai/video/fal-client";
 import { NotConfiguredProvider, usage } from "../helpers/scripted-ai-provider";
 import { courses } from "../../src/db/schema/courses";
 import { courseModules, contentItems } from "../../src/db/schema/course-content";
 import { aiCourseDrafts } from "../../src/db/schema/ai-course-drafts";
 import { videoGenerationJobs } from "../../src/db/schema/video-generation";
+import { tenantAiConfigs } from "../../src/db/schema/ai-usage";
 import { __setImageProviderForTesting } from "../../src/images/image-search-service";
 import { FakeImageProvider } from "../helpers/fake-image-provider";
-import { HeyGenVideoProvider } from "../../src/ai/provider/heygen-video-provider";
+import { runVideoWorkerTick } from "../../src/ai/video/video-worker";
 import { fileAttachments } from "../../src/db/schema/file-attachments";
 import { __setStorageClientForTesting } from "../../src/storage/storage";
 import { RecordingStorageClient } from "../unit/fixtures/recording-storage-client";
@@ -84,18 +84,22 @@ class FakeModel implements AiProvider {
   }
 }
 
-class FakeVideo implements VideoProvider {
-  public submitted: GenerateVideoInput[] = [];
+class FakeVideo implements FalClient {
+  public submitted: { endpoint: string; input: Record<string, unknown> }[] = [];
+  constructor(private readonly configured = true) {}
   isConfigured() {
-    return true;
+    return this.configured;
   }
-  async generateVideo(input: GenerateVideoInput): Promise<{ providerJobId: string }> {
-    this.submitted.push(input);
-    // Fails immediately so the detached job ends (no 15 s poll loop outliving the test).
+  async submit(endpoint: string, input: Record<string, unknown>): Promise<FalRequestRef> {
+    this.submitted.push({ endpoint, input });
+    // Rejects immediately so each job ends on its first worker pass.
     throw new Error("render rejected in test");
   }
-  async getStatus(): Promise<VideoStatusResult> {
-    return { status: "processing" };
+  async status(): Promise<{ state: "completed" }> {
+    return { state: "completed" };
+  }
+  async result(): Promise<{ ok: false; message: string; retryable: false }> {
+    return { ok: false, message: "unused", retryable: false };
   }
 }
 
@@ -148,7 +152,7 @@ async function untilStatus(server: FastifyInstance, headers: Record<string, stri
 describe("AI-assisted course creation (drafts)", () => {
   afterEach(() => {
     __setAiProviderForTesting(new NotConfiguredProvider());
-    __setVideoProviderForTesting(new HeyGenVideoProvider());
+    __setFalClientForTesting(new FakeVideo(false));
     const notConfigured = new FakeImageProvider();
     notConfigured.setConfigured(false);
     __setImageProviderForTesting(notConfigured);
@@ -300,9 +304,9 @@ describe("AI-assisted course creation (drafts)", () => {
   });
 
   it("requires every video script to be approved before any video is made", async () => {
-    process.env.VIDEO_PROVIDER_AVATAR_POOL = "look-1:voice-1";
+    process.env.VIDEO_PROVIDER_AVATAR_POOL = "flat-vector:Rachel";
     const video = new FakeVideo();
-    __setVideoProviderForTesting(video);
+    __setFalClientForTesting(video);
     const model = new FakeModel();
     __setAiProviderForTesting(model);
     const server = await buildTestServer();
@@ -333,16 +337,47 @@ describe("AI-assisted course creation (drafts)", () => {
       expect((await server.inject({ method: "POST", url: `/tenant/ai/course-drafts/${id}/create-course`, headers })).statusCode).toBe(409);
 
       await server.inject({ method: "POST", url: `/tenant/ai/course-drafts/${id}/lessons/approve-all`, headers });
+
+      // The cost estimate (provider spend + planning tokens) is available before anything is created…
+      const est = await server.inject({ method: "GET", url: `/tenant/ai/course-drafts/${id}/video-estimate`, headers });
+      expect(est.statusCode).toBe(200);
+      const estimate = est.json().data;
+      expect(estimate.lessonsCounted).toBe(3);
+      expect(estimate.estimate.model.id).toBe("minimax-h3-max-turbo");
+      expect(estimate.estimate.scenes).toBeGreaterThanOrEqual(3);
+      expect(estimate.estimate.totalUsd).toBeGreaterThan(0);
+      expect(estimate.estimate.planning.totalTokens).toBeGreaterThan(0);
+      expect(estimate.budget.budgetUsd).toBeNull();
+      expect(estimate.wouldExceed).toBe(false);
+
+      // …and a monthly budget that can't cover it blocks creation before a course is made.
+      const setBudget = (usd: number | null) =>
+        withTenantDb(tenantId, (db: Db) => db.insert(tenantAiConfigs).values({ tenantId, videoBudgetUsd: usd }).onConflictDoUpdate({ target: tenantAiConfigs.tenantId, set: { videoBudgetUsd: usd } }));
+      await setBudget(0.01);
+      expect((await server.inject({ method: "GET", url: `/tenant/ai/course-drafts/${id}/video-estimate`, headers })).json().data.wouldExceed).toBe(true);
+      const blockedByBudget = await server.inject({ method: "POST", url: `/tenant/ai/course-drafts/${id}/create-course`, headers });
+      expect(blockedByBudget.statusCode).toBe(422);
+      expect(blockedByBudget.json().message).toContain("video budget");
+      expect((await getDraft(server, headers, id)).status).toBe("content_ready");
+      expect(await withTenantDb(tenantId, (db: Db) => db.select().from(videoGenerationJobs))).toHaveLength(0);
+      await setBudget(null);
+
       const made = await server.inject({ method: "POST", url: `/tenant/ai/course-drafts/${id}/create-course`, headers });
       expect(made.statusCode).toBe(201);
       expect(made.json().data.videoLessons).toBe(3);
 
       const jobs = await withTenantDb(tenantId, (db: Db) => db.select().from(videoGenerationJobs));
       expect(jobs).toHaveLength(3);
-      expect(new Set(jobs.map((j) => j.avatarId))).toEqual(new Set(["look-1"]));
+      expect(new Set(jobs.map((j) => j.avatarId))).toEqual(new Set(["flat-vector"]));
       // The edited script was cleaned of markup before it could ever be spoken.
       expect(jobs.some((j) => j.script === "A new script for this lesson.")).toBe(true);
-      await waitFor(async () => (await withTenantDb(tenantId, (db: Db) => db.select().from(videoGenerationJobs).where(eq(videoGenerationJobs.status, "failed")))).length === 3, "jobs to settle");
+      // Jobs are only queued by the request; the video worker renders them. FakeVideo rejects every
+      // submit, and a step gives up after three rejected submits, so a few passes leave all three failed.
+      expect(jobs.every((j) => j.provider === "fal" && j.status === "pending")).toBe(true);
+      for (let pass = 1; pass <= 4; pass++) {
+        await runVideoWorkerTick(getTestPool(), { error() {}, warn() {}, info() {}, debug() {} } as never, { tenantIds: [tenantId], now: new Date(Date.now() + pass * 120_000) });
+      }
+      expect((await withTenantDb(tenantId, (db: Db) => db.select().from(videoGenerationJobs).where(eq(videoGenerationJobs.status, "failed")))).length).toBe(3);
     } finally {
       await server.close();
     }

@@ -7,8 +7,11 @@ import { join } from "node:path";
  * container so `pnpm --filter api test` works out of the box against `docker compose up postgres`.
  */
 const defaults: Record<string, string> = {
-  DATABASE_URL: "postgresql://tm:tm_password@localhost:5433/tm_dev",
-  APP_DATABASE_URL: "postgresql://tm_app:tm_app_password@localhost:5433/tm_dev",
+  // tm_test, never tm_dev — the suite has no per-test rollback and commits real rows (e.g.
+  // seed-super-admin-script.test.ts deletes every row in super_admins), so defaulting here to the
+  // same database real local dev uses would let a test run destroy real local data.
+  DATABASE_URL: "postgresql://tm:tm_password@localhost:5433/tm_test",
+  APP_DATABASE_URL: "postgresql://tm_app:tm_app_password@localhost:5433/tm_test",
   // Verification-code login (tenant-auth/login-code-*): a test-only HMAC key, the docker-compose Redis,
   // and the mock SMS provider — the only place ALLOW_MOCK_MESSAGING is ever switched on.
   AUTH_CODE_HMAC_SECRET: "test-only-auth-code-hmac-secret",

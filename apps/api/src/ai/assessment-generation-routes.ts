@@ -18,6 +18,7 @@ import {
   ToolExpiredError,
 } from "./execution-state-machine";
 import { invokeAi, AiNotConfiguredError, AiTimeoutError, AiProviderError } from "./provider/invoke-ai";
+import { AiUsageDisabledError, AiQuotaExceededError, AiMonetaryLimitExceededError, AiWorkflowBudgetExceededError } from "./usage/errors";
 import { zodToJsonSchema } from "./provider/zod-to-json-schema";
 import { withTenantConnection } from "../db/with-tenant-connection";
 import * as storage from "../storage/storage";
@@ -297,7 +298,7 @@ async function runGenerationJob({
 }): Promise<void> {
   try {
     await withTenantConnection(pool, tenantId, async (tenantDb) => {
-      const ctx: ToolContext = { tenantId, userId, db: tenantDb };
+      const ctx: ToolContext = { tenantId, userId, db: tenantDb, pool };
 
       async function fail(message: string): Promise<void> {
         await tenantDb.update(aiGenerationJobs).set({ status: "failed", errorMessage: message, updatedAt: new Date() }).where(eq(aiGenerationJobs.id, jobId));
@@ -316,14 +317,17 @@ async function runGenerationJob({
 
       let result;
       try {
-        result = await invokeAi({
-          messages: [
-            { role: "system", content: GENERATION_SYSTEM_PROMPT },
-            { role: "user", content: userContent },
-          ],
-          tools: [{ name: tool.name, description: describeToolForProvider(tool), inputSchema: zodToJsonSchema(tool.inputSchema) }],
-          maxTokens: 4096,
-        });
+        result = await invokeAi(
+          {
+            messages: [
+              { role: "system", content: GENERATION_SYSTEM_PROMPT },
+              { role: "user", content: userContent },
+            ],
+            tools: [{ name: tool.name, description: describeToolForProvider(tool), inputSchema: zodToJsonSchema(tool.inputSchema) }],
+            maxTokens: 4096,
+          },
+          { tenantId, userId, feature: "assessment_generation", workflowId: conversationId, pool },
+        );
       } catch (err) {
         await fail(describeAiError(err));
         return;
@@ -400,6 +404,10 @@ async function runGenerationJob({
  * which can't be reused directly here since there's no `FastifyReply` to send through once this is
  * running detached from the original request. */
 function describeAiError(err: unknown): string {
+  if (err instanceof AiUsageDisabledError) return "Your organization's AI features are currently disabled. Contact your administrator for details.";
+  if (err instanceof AiQuotaExceededError) return "Your organization has reached its monthly AI usage limit. Please contact your administrator or try again when your allowance renews.";
+  if (err instanceof AiMonetaryLimitExceededError) return "Your organization has reached its monthly AI usage limit. Please contact your administrator or try again when your allowance renews.";
+  if (err instanceof AiWorkflowBudgetExceededError) return "This request used more AI resources than allowed and was stopped. Try a smaller request.";
   if (err instanceof AiNotConfiguredError) return "AI is not available right now.";
   if (err instanceof AiTimeoutError) return "The AI took too long to respond. Try again.";
   if (err instanceof AiProviderError) return "Something went wrong while generating this assessment.";

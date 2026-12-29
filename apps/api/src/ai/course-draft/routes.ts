@@ -5,7 +5,6 @@ import { requireTenantUserSession } from "../../tenant-auth/require-tenant-user-
 import { requirePermission } from "../../permissions/require-permission";
 import { aiCourseDraftLessons, aiCourseDrafts } from "../../db/schema/ai-course-drafts";
 import { contentItems } from "../../db/schema/course-content";
-import { videoGenerationJobs } from "../../db/schema/video-generation";
 import { fileAttachments } from "../../db/schema/file-attachments";
 import { resolveReusableSourceFile } from "../../attachments/tenant-attachment-routes";
 import { CourseService, GENERATION_LIMITS, type GenerateCourseStructureInput } from "../../courses/course-service";
@@ -13,9 +12,11 @@ import * as storage from "../../storage/storage";
 import { resolveTenantStorageFolder } from "../../storage/tenant-storage-path";
 import { validateAgainstAllowlist } from "../../attachments/attachment-allowlist";
 import { extractDocumentText, DocumentExtractionError } from "../document-extraction";
-import { isVideoConfigured } from "../provider/invoke-video";
-import { pickRandomAvatarPair } from "../course-generation-routes";
-import { runVideoGenerationJob } from "../video-generation-routes";
+import { isVideoAvailable, pickRandomVideoLook, videoLookIsInPool, type VideoLook } from "../video/video-settings";
+import { createVideoJobs } from "../video/video-jobs";
+import { VideoBudgetExceededError, assertWithinVideoBudget, getVideoBudgetStatus } from "../video/video-budget";
+import { estimateVideoCost } from "../video/video-estimate";
+import { resolveVideoModel } from "../video/video-settings";
 import { applyCoverImage } from "./cover-image";
 import { sanitizeLessonHtml, validateQuestions, cleanScript } from "./generate";
 import { runContentJob, runOutlineJob, STALE_AFTER_MS, type JobRuntime } from "./jobs";
@@ -34,7 +35,6 @@ import {
 const IMAGE_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_DRAFTS_PER_HOUR = 20;
 const MAX_CONCURRENT_GENERATING = 3;
-const VIDEO_JOB_CONCURRENCY = 3;
 const PREHANDLERS = [requireTenantUserSession(), requirePermission("course.manage")];
 
 type DraftRow = typeof aiCourseDrafts.$inferSelect;
@@ -179,7 +179,7 @@ const courseDraftRoutes: FastifyPluginAsync = async (fastify) => {
 
   // GET /tenant/ai/course-drafts/status — what the questionnaire needs to know before it offers options.
   fastify.get("/tenant/ai/course-drafts/status", { preHandler: PREHANDLERS }, async () => {
-    return { success: true, data: { videoConfigured: isVideoConfigured() && pickRandomAvatarPair() !== null } };
+    return { success: true, data: { videoConfigured: isVideoAvailable() && pickRandomVideoLook() !== null } };
   });
 
   // POST /tenant/ai/course-drafts — creates the draft and starts outline generation in the background.
@@ -202,11 +202,11 @@ const courseDraftRoutes: FastifyPluginAsync = async (fastify) => {
       return fail(reply, 429, "You already have courses being generated. Wait for one to finish first.");
     }
 
-    let videoAvatar: { avatarId: string; voiceId: string } | null = null;
+    let videoLook: VideoLook | null = null;
     if (courseKindForFormat(brief.format) === "video") {
-      if (!isVideoConfigured()) return fail(reply, 422, "Video generation isn't available right now.");
-      videoAvatar = pickRandomAvatarPair();
-      if (!videoAvatar) return fail(reply, 503, "Video generation isn't configured with any avatars right now.");
+      if (!isVideoAvailable()) return fail(reply, 422, "Video generation isn't available right now.");
+      videoLook = pickRandomVideoLook();
+      if (!videoLook) return fail(reply, 503, "Video generation isn't configured with any visual styles right now.");
     }
 
     let sourceText: string | null = null;
@@ -245,8 +245,8 @@ const courseDraftRoutes: FastifyPluginAsync = async (fastify) => {
         brief,
         sourceText,
         sourceTruncated,
-        videoAvatarId: videoAvatar?.avatarId ?? null,
-        videoVoiceId: videoAvatar?.voiceId ?? null,
+        videoAvatarId: videoLook?.styleId ?? null,
+        videoVoiceId: videoLook?.voiceId ?? null,
       })
       .returning({ id: aiCourseDrafts.id });
 
@@ -556,6 +556,27 @@ const courseDraftRoutes: FastifyPluginAsync = async (fastify) => {
   });
 
   // POST /tenant/ai/course-drafts/:id/create-course — the only place the real course is written.
+  // GET /tenant/ai/course-drafts/:id/video-estimate — what this video course will cost to render (provider
+  // spend + the AI tokens used to plan scenes) and where it sits against the tenant's monthly video budget.
+  // Counts every written script, approved or not, so the number is visible while the user is still reviewing.
+  fastify.get<{ Params: { id: string } }>("/tenant/ai/course-drafts/:id/video-estimate", { preHandler: PREHANDLERS }, async (request, reply) => {
+    const { tenantId, id: userId } = request.user!;
+    const [draft] = await request.tenantDb.select().from(aiCourseDrafts).where(and(eq(aiCourseDrafts.id, request.params.id), eq(aiCourseDrafts.userId, userId)));
+    if (!draft) return fail(reply, 404, "Not found");
+    const brief = briefSchema.parse(draft.brief);
+    if (courseKindForFormat(brief.format) !== "video") return fail(reply, 409, "This isn't a video course.");
+    const rows = await request.tenantDb.select().from(aiCourseDraftLessons).where(eq(aiCourseDraftLessons.draftId, draft.id));
+    const scripts = rows.flatMap((row) => {
+      const content = row.content as LessonContent | null;
+      return row.status === "ready" && content?.kind === "video" ? [content.script] : [];
+    });
+    const model = await resolveVideoModel(request.tenantDb, tenantId);
+    const estimate = await estimateVideoCost(request.tenantDb, { scripts, model });
+    const budget = await getVideoBudgetStatus(request.tenantDb, tenantId);
+    const wouldExceed = budget.budgetUsd !== null && budget.committedUsd + estimate.videoUsd > budget.budgetUsd;
+    return { success: true, data: { estimate, budget, wouldExceed, lessonsCounted: scripts.length } };
+  });
+
   fastify.post<{ Params: { id: string } }>("/tenant/ai/course-drafts/:id/create-course", { preHandler: PREHANDLERS }, async (request, reply) => {
     const { tenantId, id: userId } = request.user!;
     // Row lock: a double-click (or two tabs) serializes here, and the second request then sees `completed`.
@@ -577,12 +598,33 @@ const courseDraftRoutes: FastifyPluginAsync = async (fastify) => {
     if (notReady.length > 0) {
       return fail(reply, 409, `${notReady.length} lesson${notReady.length === 1 ? " isn't" : "s aren't"} written yet — finish or remove ${notReady.length === 1 ? "it" : "them"} first (${notReady.slice(0, 3).map((l) => `"${l.title}"`).join(", ")}${notReady.length > 3 ? ", …" : ""}).`);
     }
+    let videoLook: VideoLook | null = null;
     if (kind === "video") {
       const unapproved = all.filter((l) => l.kind === "content" && !byKey.get(l.key)?.scriptApproved);
       if (unapproved.length > 0) {
         return fail(reply, 409, `${unapproved.length} video script${unapproved.length === 1 ? " hasn't" : "s haven't"} been approved yet. Every script must be approved before any video is made.`);
       }
-      if (!isVideoConfigured() || !draft.videoAvatarId || !draft.videoVoiceId) return fail(reply, 422, "Video generation isn't available right now.");
+      if (!isVideoAvailable() || !draft.videoAvatarId || !draft.videoVoiceId) return fail(reply, 422, "Video generation isn't available right now.");
+      // The look (art style + voice) was picked when the draft started; if the pool has since changed
+      // that look may no longer exist, so choose a current one.
+      if (videoLookIsInPool(draft.videoAvatarId, draft.videoVoiceId)) {
+        videoLook = { styleId: draft.videoAvatarId, voiceId: draft.videoVoiceId };
+      } else {
+        videoLook = pickRandomVideoLook();
+        if (!videoLook) return fail(reply, 503, "Video generation isn't configured with any visual styles right now.");
+      }
+      // Refuse before anything is created if this month's video budget can't cover the renders.
+      const scripts = all.flatMap((l) => {
+        const content = byKey.get(l.key)?.content as LessonContent | null | undefined;
+        return l.kind === "content" && content?.kind === "video" ? [content.script] : [];
+      });
+      try {
+        const model = await resolveVideoModel(request.tenantDb, tenantId);
+        await assertWithinVideoBudget(request.tenantDb, tenantId, (await estimateVideoCost(request.tenantDb, { scripts, model })).videoUsd);
+      } catch (err) {
+        if (err instanceof VideoBudgetExceededError) return fail(reply, 422, err.message);
+        throw err;
+      }
     }
 
     const contentOf = (key: string) => byKey.get(key)!.content as LessonContent;
@@ -647,39 +689,18 @@ const courseDraftRoutes: FastifyPluginAsync = async (fastify) => {
     const attachedCover = cover ? await attachDraftCover(request, tenantId, userId, course.id, cover) : false;
     if (!attachedCover) await applyCoverImage(ctx, course, course.category?.name ?? null, request.log);
 
-    const videoJobs: { jobId: string; contentItemId: string; script: string }[] = [];
-    if (kind === "video") {
+    const videoLessons: { contentItemId: string; script: string }[] = [];
+    if (kind === "video" && videoLook) {
       for (const l of all.filter((x) => x.kind === "content")) {
         const content = contentOf(l.key);
         if (content.kind !== "video") continue;
-        const [job] = await request.tenantDb
-          .insert(videoGenerationJobs)
-          .values({ tenantId, userId, contentItemId: itemIdByKey.get(l.key)!, script: content.script, avatarId: draft.videoAvatarId!, voiceId: draft.videoVoiceId!, status: "pending" })
-          .returning({ id: videoGenerationJobs.id });
-        videoJobs.push({ jobId: job.id, contentItemId: itemIdByKey.get(l.key)!, script: content.script });
+        videoLessons.push({ contentItemId: itemIdByKey.get(l.key)!, script: content.script });
       }
     }
+    // Only queues the jobs; the video worker renders them after this reply, resumably.
+    const videoJobs = videoLook ? await createVideoJobs(request.tenantDb, { tenantId, userId, look: videoLook, lessons: videoLessons }) : [];
 
     await request.tenantDb.update(aiCourseDrafts).set({ status: "completed", courseId: course.id, updatedAt: new Date() }).where(eq(aiCourseDrafts.id, draft.id));
-
-    if (videoJobs.length > 0) {
-      const { pool, logger } = rt();
-      const avatarId = draft.videoAvatarId!;
-      const voiceId = draft.videoVoiceId!;
-      afterReply(reply, () => {
-        void (async () => {
-          for (let i = 0; i < videoJobs.length; i += VIDEO_JOB_CONCURRENCY) {
-            await Promise.all(
-              videoJobs.slice(i, i + VIDEO_JOB_CONCURRENCY).map((job) =>
-                runVideoGenerationJob({ pool, logger, jobId: job.jobId, tenantId, userId, contentItemId: job.contentItemId, script: job.script, avatarId, voiceId }).catch((err) =>
-                  logger.error({ err, jobId: job.jobId }, "AI video generation: background job rejected unexpectedly"),
-                ),
-              ),
-            );
-          }
-        })();
-      });
-    }
 
     reply.code(201).send({ success: true, data: { courseId: course.id, videoLessons: videoJobs.length } });
     return reply;

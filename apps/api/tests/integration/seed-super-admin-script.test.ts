@@ -55,4 +55,43 @@ describe("seed-super-admin script (FR-014, FR-015)", () => {
     );
     expect(totalCount.rows[0].count).toBe("1");
   }, 20_000);
+
+  it("ALLOW_SUPER_ADMIN_RESET resets an existing admin's password/name by email instead of refusing", async () => {
+    await adminPool.query("DELETE FROM super_admin_sessions");
+    await adminPool.query("DELETE FROM super_admins");
+
+    const email = `reset-test-${randomUUID()}@example.com`;
+
+    await runSeedScript({
+      SUPER_ADMIN_EMAIL: email,
+      SUPER_ADMIN_PASSWORD: "original password",
+      SUPER_ADMIN_NAME: "Original Name",
+    });
+    const afterCreate = await adminPool.query<{ password_hash: string }>(
+      "SELECT password_hash FROM super_admins WHERE email = $1",
+      [email],
+    );
+    expect(afterCreate.rows).toHaveLength(1);
+
+    const { stdout } = await runSeedScript({
+      ALLOW_SUPER_ADMIN_RESET: "true",
+      SUPER_ADMIN_EMAIL: email,
+      SUPER_ADMIN_PASSWORD: "new password",
+      SUPER_ADMIN_NAME: "Reset Name",
+    });
+    expect(stdout).toMatch(/reset super admin/i);
+
+    const afterReset = await adminPool.query<{ password_hash: string; name: string }>(
+      "SELECT password_hash, name FROM super_admins WHERE email = $1",
+      [email],
+    );
+    expect(afterReset.rows).toHaveLength(1);
+    expect(afterReset.rows[0].name).toBe("Reset Name");
+    expect(afterReset.rows[0].password_hash).not.toBe(afterCreate.rows[0].password_hash);
+
+    const totalCount = await adminPool.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM super_admins",
+    );
+    expect(totalCount.rows[0].count).toBe("1");
+  }, 20_000);
 });

@@ -19,11 +19,9 @@ export default function RequestDemoPage() {
     <main className="flex min-h-screen flex-col bg-white">
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-          <Link href="/" className="flex items-center gap-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-sm font-bold text-white">
-              G
-            </span>
-            <span className="font-heading text-lg font-bold text-primary">GlacierHCM</span>
+          <Link href="/" className="flex items-center">
+            {/* eslint-disable-next-line @next/next/no-img-element -- static brand asset */}
+            <img src="/glacierhcm-logo.png" alt="GlacierHCM" className="h-6 w-auto" />
           </Link>
           <Link href="/login" className="btn btn-primary btn-md">
             Log in

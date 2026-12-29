@@ -100,6 +100,8 @@ export interface NavSection {
 export interface AppShellProps {
   appMarkLabel: string;
   appName: string;
+  /** When set, the sidebar shows this image in place of the letter chip and name (the platform shell's own brand). */
+  brandLogoSrc?: string;
   workspaceLabel?: string;
   navSections: NavSection[];
   /** Utility nav rows pinned in the footer, above Log out (e.g. Settings) — never part of the
@@ -162,6 +164,7 @@ const SHOW_TOPBAR_SEARCH = false;
 export function AppShell({
   appMarkLabel,
   appName,
+  brandLogoSrc,
   workspaceLabel,
   navSections,
   footerEntries,
@@ -311,8 +314,15 @@ export function AppShell({
       )}
       <aside className="shell-sidebar" data-open={mobileNavOpen} aria-label="Primary">
         <div className="shell-sidebar-brand">
-          <div className="shell-sidebar-mark">{appMarkLabel}</div>
-          <span className="shell-sidebar-wordmark">{appName}</span>
+          {brandLogoSrc ? (
+            // eslint-disable-next-line @next/next/no-img-element -- static brand asset
+            <img src={brandLogoSrc} alt={appName} className="h-6 w-auto" />
+          ) : (
+            <>
+              <div className="shell-sidebar-mark">{appMarkLabel}</div>
+              <span className="shell-sidebar-wordmark">{appName}</span>
+            </>
+          )}
           {/* Mobile/tablet-only close affordance for the off-canvas drawer — CSS hides it at
              >=1024px (same rule that hides `.shell-topbar-menu-btn`), where the sidebar has nothing
              to close. */}

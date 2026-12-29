@@ -96,6 +96,8 @@ describe("POST /provisioning/tenants — admin creation & role assignment (US2)"
         // Business Objectives:
         "business_objective.manage",
         "business_objective.view",
+        // AI Usage Foundation (0216_seed_ai_usage_view_permission.sql):
+        "ai_usage.view",
       ].sort(),
     );
 

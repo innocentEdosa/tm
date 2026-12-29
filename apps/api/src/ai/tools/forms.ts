@@ -114,20 +114,28 @@ registerTool({
     const existing = await FormService.listFields(ctx, input.formKey);
     const existingKeys = existing.ok ? existing.data.map((f) => f.fieldKey) : [];
 
-    const result = await invokeAi({
-      messages: [
-        {
-          role: "system",
-          content:
-            "You design form fields for a multi-tenant LMS's admin-configurable forms. Given a form type and a natural-language description, propose a small, well-typed set of new fields. Never reuse an existing field key. Prefer the narrowest fieldType that fits (e.g. \"select\" over \"text\" when there's a known, small set of options). Call propose_fields exactly once with your answer.",
-        },
-        {
-          role: "user",
-          content: `Form type: ${input.formKey}\nExisting field keys: ${existingKeys.join(", ") || "(none)"}\nRequest: ${input.description}`,
-        },
-      ],
-      tools: [{ name: "propose_fields", description: "Return the proposed field definitions.", inputSchema: zodToJsonSchema(suggestionSchema) }],
-    });
+    const result = await invokeAi(
+      {
+        messages: [
+          {
+            role: "system",
+            content:
+              "You design form fields for a multi-tenant LMS's admin-configurable forms. Given a form type and a natural-language description, propose a small, well-typed set of new fields. Never reuse an existing field key. Prefer the narrowest fieldType that fits (e.g. \"select\" over \"text\" when there's a known, small set of options). Call propose_fields exactly once with your answer.",
+          },
+          {
+            role: "user",
+            content: `Form type: ${input.formKey}\nExisting field keys: ${existingKeys.join(", ") || "(none)"}\nRequest: ${input.description}`,
+          },
+        ],
+        tools: [{ name: "propose_fields", description: "Return the proposed field definitions.", inputSchema: zodToJsonSchema(suggestionSchema) }],
+      },
+      // A tool invoking the provider from inside its own execute() — this nested call goes through
+      // the exact same `AiUsageContext`-mandatory signature as every top-level call site, so a tool
+      // can never bypass quota accounting by calling `invokeAi` itself. `workflowId` is the
+      // conversation this tool call is already attributed to (`ctx.conversationId`, populated by
+      // `execution-state-machine.ts`), so this call rolls up into the same chat turn's usage.
+      { tenantId: ctx.tenantId, userId: ctx.userId, feature: "forms_suggest_fields", workflowId: ctx.conversationId, pool: ctx.pool },
+    );
 
     const call = result.toolCalls.find((c) => c.name === "propose_fields");
     if (!call) {

@@ -190,13 +190,16 @@ const fieldAssistRoutes: FastifyPluginAsync = async (fastify) => {
 
       let result;
       try {
-        result = await invokeAi({
-          messages: [
-            { role: "system", content: buildSystemPrompt(field, mode) },
-            { role: "user", content: userMessage },
-          ],
-          maxTokens: GENERATION_MAX_TOKENS,
-        });
+        result = await invokeAi(
+          {
+            messages: [
+              { role: "system", content: buildSystemPrompt(field, mode) },
+              { role: "user", content: userMessage },
+            ],
+            maxTokens: GENERATION_MAX_TOKENS,
+          },
+          { tenantId: request.user!.tenantId, userId: request.user!.id, feature: "field_assist", pool: request.server.pg.pool },
+        );
       } catch (err) {
         return sendAiError(reply, err);
       }

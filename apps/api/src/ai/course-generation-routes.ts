@@ -16,39 +16,13 @@ import { validateAgainstAllowlist } from "../attachments/attachment-allowlist";
 import { extractDocumentText, DocumentExtractionError } from "./document-extraction";
 import { ImageSearchService } from "../images/image-search-service";
 import { CourseService } from "../courses/course-service";
-import { videoGenerationJobs } from "../db/schema/video-generation";
-import { isVideoConfigured } from "./provider/invoke-video";
-import { runVideoGenerationJob } from "./video-generation-routes";
+import { isVideoAvailable, pickRandomVideoLook, type VideoLook } from "./video/video-settings";
+import { createVideoJobs } from "./video/video-jobs";
+import { VideoBudgetExceededError } from "./video/video-budget";
 import "./tools"; // side-effect: registers generate_course_structure and every other domain's tools
 
 const GENERATION_TOOL_NAME = "generate_course_structure";
 const IMAGE_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-
-/** AI Video-Lesson Generation — how many `runVideoGenerationJob` calls this route fires
- * concurrently for one course. HeyGen's own pay-as-you-go tier caps concurrent workflows around
- * 10; a course with many video lessons submitting them all at once would risk 429s across an
- * unrelated admin's own concurrent render too, so lessons are kicked off in small batches instead
- * of all at once. */
-const VIDEO_JOB_CONCURRENCY = 3;
-
-/** `VIDEO_PROVIDER_AVATAR_POOL` — `avatarId:voiceId,avatarId:voiceId,...`, the curated internal
- * list an admin never sees directly (this feature's own "no admin-facing picker in v1" decision).
- * One pair is picked at random per course generation and reused for every lesson in that course. */
-export function pickRandomAvatarPair(): { avatarId: string; voiceId: string } | null {
-  const raw = process.env.VIDEO_PROVIDER_AVATAR_POOL?.trim();
-  if (!raw) return null;
-  const pairs = raw
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const [avatarId, voiceId] = entry.split(":").map((v) => v.trim());
-      return avatarId && voiceId ? { avatarId, voiceId } : null;
-    })
-    .filter((pair): pair is { avatarId: string; voiceId: string } => pair !== null);
-  if (pairs.length === 0) return null;
-  return pairs[Math.floor(Math.random() * pairs.length)];
-}
 
 /**
  * AI-Assisted Course Generation — connects the "AI-Assisted Generation" modal
@@ -130,14 +104,14 @@ const courseGenerationRoutes: FastifyPluginAsync = async (fastify) => {
       // reaching this with `videoMode: true` while unconfigured means either a stale client or a
       // caller bypassing the UI — same "no silent substitution" requirement this feature was
       // explicitly scoped around.
-      let videoAvatarPair: { avatarId: string; voiceId: string } | null = null;
+      let videoLook: VideoLook | null = null;
       if (body.videoMode === true) {
-        if (!isVideoConfigured()) {
+        if (!isVideoAvailable()) {
           return reply.code(422).send({ success: false, message: "Video generation isn't available right now." });
         }
-        videoAvatarPair = pickRandomAvatarPair();
-        if (!videoAvatarPair) {
-          return reply.code(503).send({ success: false, message: "Video generation isn't configured with any avatars right now." });
+        videoLook = pickRandomVideoLook();
+        if (!videoLook) {
+          return reply.code(503).send({ success: false, message: "Video generation isn't configured with any visual styles right now." });
         }
       }
 
@@ -197,18 +171,21 @@ const courseGenerationRoutes: FastifyPluginAsync = async (fastify) => {
 
       let result;
       try {
-        result = await invokeAi({
-          messages: [
-            { role: "system", content: buildGenerationSystemPrompt({ interactiveMode: body.interactiveMode === true, scenarioMode: body.scenarioMode === true }) },
-            { role: "user", content: userContent, images: documentImage ? [documentImage] : undefined },
-          ],
-          tools: [{ name: tool.name, description: describeToolForProvider(tool), inputSchema: zodToJsonSchema(tool.inputSchema) }],
-          // Raised from the original 8000 once `generate_course_structure`'s lessons started
-          // requiring full article bodies (previously just a title/one-line description) — the
-          // response now has to fit real per-lesson content, not just structural metadata. 8192 is
-          // the safe ceiling for the default model without needing an extended-output beta header.
-          maxTokens: 8192,
-        });
+        result = await invokeAi(
+          {
+            messages: [
+              { role: "system", content: buildGenerationSystemPrompt({ interactiveMode: body.interactiveMode === true, scenarioMode: body.scenarioMode === true }) },
+              { role: "user", content: userContent, images: documentImage ? [documentImage] : undefined },
+            ],
+            tools: [{ name: tool.name, description: describeToolForProvider(tool), inputSchema: zodToJsonSchema(tool.inputSchema) }],
+            // Raised from the original 8000 once `generate_course_structure`'s lessons started
+            // requiring full article bodies (previously just a title/one-line description) — the
+            // response now has to fit real per-lesson content, not just structural metadata. 8192 is
+            // the safe ceiling for the default model without needing an extended-output beta header.
+            maxTokens: 8192,
+          },
+          { tenantId: ctx.tenantId, userId: ctx.userId, feature: "course_generation", pool: request.server.pg.pool },
+        );
       } catch (err) {
         return sendAiError(reply, err);
       }
@@ -314,8 +291,9 @@ const courseGenerationRoutes: FastifyPluginAsync = async (fastify) => {
       // re-querying the lessons' now-SCORM-placeholder payloads, matched to each created lesson id
       // by module/lesson array order — safe because `generateCourseStructure` inserts in exactly
       // that same order.
-      const videoJobsToStart: { jobId: string; contentItemId: string; script: string }[] = [];
-      if (videoAvatarPair) {
+      let videoBudgetMessage: string | null = null;
+      const videoLessons: { contentItemId: string; script: string }[] = [];
+      if (videoLook) {
         const argModules = (call.arguments as { modules?: { lessons?: { articleBody?: string }[] }[] } | undefined)?.modules ?? [];
         for (let moduleIndex = 0; moduleIndex < output.modules.length; moduleIndex++) {
           const outputLessons = output.modules[moduleIndex].lessons;
@@ -323,48 +301,20 @@ const courseGenerationRoutes: FastifyPluginAsync = async (fastify) => {
           for (let lessonIndex = 0; lessonIndex < outputLessons.length; lessonIndex++) {
             const script = argLessons[lessonIndex]?.articleBody?.trim();
             if (!script) continue; // shouldn't happen — articleBody is required by the tool's own schema
-            const [job] = await request.tenantDb
-              .insert(videoGenerationJobs)
-              .values({
-                tenantId: ctx.tenantId,
-                userId: ctx.userId,
-                contentItemId: outputLessons[lessonIndex].id,
-                script,
-                avatarId: videoAvatarPair.avatarId,
-                voiceId: videoAvatarPair.voiceId,
-                status: "pending",
-              })
-              .returning({ id: videoGenerationJobs.id });
-            videoJobsToStart.push({ jobId: job.id, contentItemId: outputLessons[lessonIndex].id, script });
+            videoLessons.push({ contentItemId: outputLessons[lessonIndex].id, script });
           }
+        }
+        // Only queues the jobs; the video worker renders them (a few at a time) after this reply.
+        try {
+          await createVideoJobs(request.tenantDb, { tenantId: ctx.tenantId, userId: ctx.userId, look: videoLook, lessons: videoLessons });
+        } catch (err) {
+          if (!(err instanceof VideoBudgetExceededError)) throw err;
+          // The course already exists; tell the user why its video lessons weren't started.
+          videoBudgetMessage = err.message;
         }
       }
 
-      reply.code(201).send({ success: true, data: { courseId: output.course.id } });
-
-      // Detached — deliberately not awaited by the handler, same reasoning as every other
-      // background continuation in this codebase (the request's own `tenantDb` connection is
-      // released the instant `reply.send()` fires above). Submitted in small batches
-      // (`VIDEO_JOB_CONCURRENCY`) rather than all at once, given the video provider's own
-      // concurrent-workflow limits.
-      if (videoJobsToStart.length > 0 && videoAvatarPair) {
-        const pool = fastify.pg.pool;
-        const logger = fastify.log;
-        const { tenantId, userId } = ctx;
-        const { avatarId, voiceId } = videoAvatarPair;
-        (async () => {
-          for (let i = 0; i < videoJobsToStart.length; i += VIDEO_JOB_CONCURRENCY) {
-            const batch = videoJobsToStart.slice(i, i + VIDEO_JOB_CONCURRENCY);
-            await Promise.all(
-              batch.map((job) =>
-                runVideoGenerationJob({ pool, logger, jobId: job.jobId, tenantId, userId, contentItemId: job.contentItemId, script: job.script, avatarId, voiceId }).catch((err) =>
-                  logger.error({ err, jobId: job.jobId }, "AI video generation: background job rejected unexpectedly"),
-                ),
-              ),
-            );
-          }
-        })().catch((err) => fastify.log.error({ err }, "AI video generation: batched kickoff failed unexpectedly"));
-      }
+      reply.code(201).send({ success: true, data: { courseId: output.course.id, ...(videoBudgetMessage ? { videoBudgetExceeded: videoBudgetMessage } : {}) } });
 
       // The handler is async and already called `reply.send(...)` above, so it must hand the reply back
       // — otherwise Fastify treats the (undefined) return value as a second send once any `onSend` hook

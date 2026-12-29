@@ -12,5 +12,5 @@ export function buildToolContext(request: FastifyRequest): ToolContext {
   if (!request.user) {
     throw new Error("buildToolContext called without an authenticated tenant-user session");
   }
-  return { tenantId: request.user.tenantId, userId: request.user.id, db: request.tenantDb };
+  return { tenantId: request.user.tenantId, userId: request.user.id, db: request.tenantDb, pool: request.server.pg.pool };
 }

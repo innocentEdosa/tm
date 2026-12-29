@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import type { Pool } from "pg";
 import type { Db } from "../db/client";
 
 /**
@@ -18,6 +19,12 @@ export interface ToolContext {
   /** RLS-bound Drizzle instance for this request's transaction (`request.tenantDb`) — the only
    * database handle a tool implementation may use. Never the pool-wide `fastify.db`. */
   db: Db;
+  /** AI Usage Foundation — the same pool `db/with-tenant-connection.ts`'s `withTenantConnection`
+   * takes (`fastify.pg.pool`), needed by any tool whose own `execute()` calls `invokeAi`/
+   * `invokeAiStream` itself (e.g. `ai/tools/forms.ts`'s `suggest_form_fields`) so that nested call
+   * can build its own `AiUsageContext` — the reserve/reconcile steps run in their own short
+   * transaction against this pool, never nested in `db`'s own (request-scoped) transaction. */
+  pool: Pool;
   /** AI Image Discovery & Course Asset Management Phase 1 — added so a tool's own `execute()` can
    * look up OTHER executions in the same conversation (e.g. `set_course_image` verifying its
    * `providerImageId` came from a real, recent `search_course_images` result — see

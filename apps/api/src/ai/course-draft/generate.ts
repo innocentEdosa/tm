@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { invokeAi } from "../provider/invoke-ai";
+import { invokeAi, type AiUsageContext } from "../provider/invoke-ai";
 import { zodToJsonSchema } from "../provider/zod-to-json-schema";
 import { interactiveBlock } from "../../scorm/interactive-block-schema";
 import { scenario } from "../../scorm/scenario-schema";
@@ -38,6 +38,7 @@ async function callForTool<T extends z.ZodTypeAny>({
   schema,
   maxTokens,
   images,
+  usage,
 }: {
   system: string;
   user: string;
@@ -46,6 +47,7 @@ async function callForTool<T extends z.ZodTypeAny>({
   schema: T;
   maxTokens: number;
   images?: { base64: string; mediaType: string }[];
+  usage: AiUsageContext;
 }): Promise<z.infer<T>> {
   const result = await invokeAi(
     {
@@ -56,6 +58,7 @@ async function callForTool<T extends z.ZodTypeAny>({
       tools: [{ name: toolName, description: toolDescription, inputSchema: zodToJsonSchema(schema) }],
       maxTokens,
     },
+    usage,
     { timeoutMs: AI_CALL_TIMEOUT_MS },
   );
 
@@ -143,6 +146,7 @@ export async function generateOutline({
   documentImage,
   previousOutline,
   revisionNote,
+  usage,
 }: {
   brief: CourseBrief;
   sourceText: string | null;
@@ -150,6 +154,7 @@ export async function generateOutline({
   documentImage?: { base64: string; mediaType: string } | null;
   previousOutline?: CourseOutline | null;
   revisionNote?: string | null;
+  usage: AiUsageContext;
 }): Promise<CourseOutline> {
   const range = targetLessonRange(brief);
   const kind = kindOfCourse(brief);
@@ -182,6 +187,7 @@ export async function generateOutline({
     schema: outlineToolInput,
     maxTokens: 4096,
     images: documentImage ? [documentImage] : undefined,
+    usage,
   });
 
   return withKeys(result, brief);
@@ -249,6 +255,20 @@ function wordTarget(brief: CourseBrief, kind: CourseKind): { min: number; max: n
 const articleBodySchema = z.object({
   articleBody: z.string().min(80).max(8000).describe("The lesson's complete written content as HTML."),
 });
+/** How the voiceover should sound. The wizard's Tone pill picks it: Conversational / Friendly scripts are
+ * written like a coach talking one-to-one; everything else is a clear, polished narration. Always one
+ * speaker — the pipeline voices a lesson with a single voice. */
+export function videoDelivery(tone: string | null): string {
+  if (tone && /conversational|friendly/i.test(tone)) {
+    return (
+      "DELIVERY: conversational. Write it the way a friendly coach talks to one person across a table, not the way a narrator reads: use contractions (you'll, it's, don't), everyday words, and phrases like \"let's\" and \"imagine this\". " +
+      "Now and then ask the question the learner is probably thinking (\"So what does that look like in practice?\") and answer it straight away. Avoid formal, corporate or textbook phrasing. " +
+      "It is still ONE speaker talking to the learner — never write a dialogue between people, speaker names or quotation-mark conversations."
+    );
+  }
+  return "DELIVERY: narration. Use a clear, polished, professional narrator's voice, with complete sentences and a steady pace.";
+}
+
 const videoScriptSchema = z.object({
   script: z.string().min(80).max(4000).describe("The complete spoken narration, as plain text."),
 });
@@ -269,6 +289,7 @@ export async function generateLessonContent({
   sourceTruncated,
   note,
   currentContent,
+  usage,
 }: {
   brief: CourseBrief;
   outline: CourseOutline;
@@ -277,6 +298,7 @@ export async function generateLessonContent({
   sourceTruncated: boolean;
   note?: string | null;
   currentContent?: LessonContent | null;
+  usage: AiUsageContext;
 }): Promise<LessonContent> {
   const lesson = outline.modules.flatMap((m) => m.lessons).find((l) => l.key === lessonKey);
   if (!lesson) throw new DraftGenerationError("That lesson is no longer in the outline.");
@@ -307,32 +329,33 @@ export async function generateLessonContent({
   const user = `${context}${describeSource(sourceText, sourceTruncated)}${revision}\n\nWrite lesson "${lesson.title}" now.`;
 
   if (lesson.kind === "assessment") {
-    return generateAssessmentContent({ brief, outline, lessonKey, common, context, sourceText, sourceTruncated, note, currentContent });
+    return generateAssessmentContent({ brief, outline, lessonKey, common, context, sourceText, sourceTruncated, note, currentContent, usage });
   }
 
   if (kind === "video") {
     const system =
-      `${common} This lesson will be read aloud by an AI presenter on camera, so write a NARRATION SCRIPT, not an article: plain spoken English only — no HTML, no markdown, no headings or bullet points, no emoji, no stage directions or scene labels, no "[pause]" markers, no URLs. ` +
-      `Speak directly to the learner ("you"), use short sentences that are easy to say aloud, and spell out numbers and abbreviations the way they are spoken. Open with what the learner will get from this lesson, teach the key idea with one concrete example, and close with a single clear takeaway. ` +
+      `${common} This lesson will be a voiceover over illustrated, animated scenes (there is no presenter on camera), so write a NARRATION SCRIPT, not an article: plain spoken English only — no HTML, no markdown, no headings or bullet points, no emoji, no stage directions or scene labels, no "[pause]" markers, no URLs. ` +
+      `Speak directly to the learner ("you"), use short sentences that are easy to say aloud, and spell out numbers and abbreviations the way they are spoken. Open with what the learner will get from this lesson, teach the key idea with one concrete example, and close with a single clear takeaway. Prefer concrete, visual language — people in real situations, objects, places, simple metaphors — because each few sentences will be illustrated as its own scene. Never refer to what is "on screen" or to a speaker. ` +
+      `${videoDelivery(brief.tone)} ` +
       `Target ${words.min}-${words.max} words (about ${Math.round(words.min / 130)}-${Math.round(words.max / 130)} minutes spoken).`;
-    const result = await callForTool({ system, user, toolName: "write_lesson_script", toolDescription: "Write the lesson's spoken narration script.", schema: videoScriptSchema, maxTokens: 2500 });
+    const result = await callForTool({ system, user, toolName: "write_lesson_script", toolDescription: "Write the lesson's spoken narration script.", schema: videoScriptSchema, maxTokens: 2500, usage });
     return { kind: "video", script: cleanScript(result.script) };
   }
 
   if (kind === "interactive") {
     const system = `${common} Write the lesson's written content, then 3-6 varied interactive blocks (mix of reveal, matching, drag_drop, poll, knowledge_check and reflection — not one type repeated) directly grounded in this lesson's own content, never generic filler. ${HTML_RULES} Target ${words.min}-${words.max} words of written content.`;
-    const result = await callForTool({ system, user, toolName: "write_interactive_lesson", toolDescription: "Write the lesson's content and its interactive blocks.", schema: interactiveSchema, maxTokens: 6000 });
+    const result = await callForTool({ system, user, toolName: "write_interactive_lesson", toolDescription: "Write the lesson's content and its interactive blocks.", schema: interactiveSchema, maxTokens: 6000, usage });
     return { kind: "interactive", body: sanitizeLessonHtml(result.articleBody), blocks: result.interactiveBlocks };
   }
 
   if (kind === "scenario") {
     const system = `${common} Write a short scene-setting introduction, then a REAL branching decision tree (2-7 nodes, 2-3 options each) grounded in this lesson's own content: a realistic situation the learner navigates by making decisions, not a quiz. Different choices must lead toward meaningfully different situations or endings; every node needs exactly one option tagged outcomeTier "best", with the others "acceptable" or "poor" only where the material genuinely warrants it. ${HTML_RULES} Keep the introduction to about ${Math.min(words.max, 150)} words.`;
-    const result = await callForTool({ system, user, toolName: "write_scenario_lesson", toolDescription: "Write the lesson's introduction and its branching scenario.", schema: scenarioSchema, maxTokens: 6000 });
+    const result = await callForTool({ system, user, toolName: "write_scenario_lesson", toolDescription: "Write the lesson's introduction and its branching scenario.", schema: scenarioSchema, maxTokens: 6000, usage });
     return { kind: "scenario", body: sanitizeLessonHtml(result.articleBody), scenario: result.scenario };
   }
 
   const system = `${common} Write the lesson's complete content for a learner to read: what the lesson covers, the key ideas explained in context, one or two concrete examples, and a short summary of takeaways, as natural sections of one piece of writing. ${HTML_RULES} Target ${words.min}-${words.max} words.`;
-  const result = await callForTool({ system, user, toolName: "write_lesson", toolDescription: "Write the lesson's complete written content.", schema: articleBodySchema, maxTokens: 3500 });
+  const result = await callForTool({ system, user, toolName: "write_lesson", toolDescription: "Write the lesson's complete written content.", schema: articleBodySchema, maxTokens: 3500, usage });
   return { kind: "article", body: sanitizeLessonHtml(result.articleBody) };
 }
 
@@ -383,6 +406,7 @@ async function generateAssessmentContent({
   sourceTruncated,
   note,
   currentContent,
+  usage,
 }: {
   brief: CourseBrief;
   outline: CourseOutline;
@@ -393,6 +417,7 @@ async function generateAssessmentContent({
   sourceTruncated: boolean;
   note?: string | null;
   currentContent?: LessonContent | null;
+  usage: AiUsageContext;
 }): Promise<LessonContent> {
   const moduleIndex = outline.modules.findIndex((m) => m.lessons.some((l) => l.key === lessonKey));
   const module = outline.modules[moduleIndex];
@@ -417,6 +442,7 @@ async function generateAssessmentContent({
     toolDescription: "Write the quiz questions.",
     schema: assessmentToolSchema(count),
     maxTokens: Math.min(6000, 600 + count * 350),
+    usage,
   });
   const error = validateQuestions(result.questions);
   if (error) throw new DraftGenerationError(error);

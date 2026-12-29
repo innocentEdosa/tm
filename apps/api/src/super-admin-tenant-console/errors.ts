@@ -56,3 +56,8 @@ export class DepartmentNameConflictError extends Error {}
  * existing global or this tenant's own field for the same form type (spec FR-008), mirroring
  * `POST /tenant/form-fields`'s own `fieldKeyCollisionExists` check. */
 export class FieldKeyConflictError extends Error {}
+
+/** AI Usage Foundation Phase 3 — an `editTenantAiConfig` input that can't be applied, e.g. turning
+ * off `unlimited` without supplying a positive finite `tokenAllowance`. Carried on `.message` since
+ * there's more than one distinct wording, same convention as `DepartmentValidationError`. */
+export class AiConfigValidationError extends Error {}

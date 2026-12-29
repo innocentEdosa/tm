@@ -125,6 +125,37 @@ export async function fetchDraftStatus(subdomain: string): Promise<{ videoConfig
   return data;
 }
 
+export interface VideoCostEstimate {
+  model: { id: string; label: string };
+  lessons: number;
+  scenes: number;
+  narrationSeconds: number;
+  narrationCharacters: number;
+  breakdown: { voiceUsd: number; clipsUsd: number; stillsUsd: number; narrationMixUsd: number; mergeUsd: number };
+  videoUsd: number;
+  planning: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number | null };
+  totalUsd: number;
+}
+
+export interface VideoBudgetStatus {
+  budgetUsd: number | null;
+  committedUsd: number;
+  remainingUsd: number | null;
+}
+
+export interface DraftVideoEstimate {
+  estimate: VideoCostEstimate;
+  budget: VideoBudgetStatus;
+  wouldExceed: boolean;
+  lessonsCounted: number;
+}
+
+/** What this video course will cost to render, and where that sits against the tenant's monthly video budget. */
+export async function fetchDraftVideoEstimate(subdomain: string, id: string): Promise<DraftVideoEstimate> {
+  const { data } = await tenantFetch<{ data: DraftVideoEstimate }>(`${base}/${id}/video-estimate`, { subdomain });
+  return data;
+}
+
 export async function listDrafts(subdomain: string): Promise<DraftListItem[]> {
   const { data } = await tenantFetch<{ data: DraftListItem[] }>(base, { subdomain });
   return data;

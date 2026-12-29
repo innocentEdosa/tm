@@ -5,9 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, Loader2, Pencil } from "lucide-react";
 import { Button } from "@tm/ui";
-import { approveAllScripts, createCourseFromDraft, generateContent, type CourseDraft, type DraftLessonSummary, type OutlineLesson } from "@/lib/ai-course-drafts";
-import { useQueryClient } from "@tanstack/react-query";
+import { approveAllScripts, createCourseFromDraft, fetchDraftVideoEstimate, generateContent, type CourseDraft, type DraftLessonSummary, type OutlineLesson } from "@/lib/ai-course-drafts";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import LessonPanel, { lessonQueryOptions } from "./lesson-panel";
+import VideoCostPanel from "./video-cost-panel";
 
 function summaryFor(draft: CourseDraft, key: string): DraftLessonSummary {
   return draft.lessons[key] ?? { status: "pending", errorMessage: null, scriptApproved: false, hasContent: false };
@@ -73,6 +74,14 @@ export default function ContentStage({ subdomain, draft, onRefresh, onEditOutlin
   const scripts = allLessons.filter(({ lesson }) => lesson.kind === "content");
   const unapproved = isVideo ? scripts.filter(({ lesson }) => !summaryFor(draft, lesson.key).scriptApproved).length : 0;
   const stillWriting = draft.status === "content_generating" || generating > 0;
+  // What the renders will cost. Refetched whenever the scripts could have changed (lessons finishing, an
+  // edit withdrawing approval) — the key carries that, so there is no stale number next to "Create course".
+  const videoEstimate = useQuery({
+    queryKey: ["ai-course-draft-video-estimate", subdomain, draft.id, ready, unapproved, draft.updatedAt],
+    queryFn: () => fetchDraftVideoEstimate(subdomain, draft.id),
+    enabled: isVideo && ready > 0,
+    refetchOnWindowFocus: false,
+  });
   // Load every finished lesson in the background (a few at a time), so opening one shows it at once instead
   // of swapping the panel for a placeholder and back — that resize is what made the page jump.
   const readyKeys = allLessons.filter(({ lesson }) => summaryFor(draft, lesson.key).status === "ready").map(({ lesson }) => lesson.key).join(",");
@@ -98,7 +107,9 @@ export default function ContentStage({ subdomain, draft, onRefresh, onEditOutlin
         ? `${failed + pending} lesson${failed + pending === 1 ? " needs" : "s need"} to be written`
         : unapproved > 0
           ? `${unapproved} script${unapproved === 1 ? "" : "s"} still need${unapproved === 1 ? "s" : ""} your approval`
-          : null;
+          : videoEstimate.data?.wouldExceed
+            ? "The estimated video cost is over your monthly video budget"
+            : null;
 
   async function run(kind: "approve" | "generate" | "create", fn: () => Promise<void>) {
     setError(null);
@@ -143,6 +154,8 @@ export default function ContentStage({ subdomain, draft, onRefresh, onEditOutlin
       )}
 
       {error && <p className="banner-error">{error}</p>}
+
+      {isVideo && <VideoCostPanel data={videoEstimate.data} loading={videoEstimate.isLoading} />}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]">
         <nav aria-label="Lessons" className="overflow-hidden rounded-lg border border-border bg-white lg:sticky lg:top-40 lg:max-h-[calc(100vh-13rem)] lg:self-start lg:overflow-y-auto">
@@ -247,7 +260,7 @@ export default function ContentStage({ subdomain, draft, onRefresh, onEditOutlin
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6 py-3">
           <div className="min-w-0 text-sm">
             <p className={blocker ? "text-amber-700" : "text-emerald-700"}>
-              {blocker ?? (isVideo ? "All scripts approved. Creating the course starts the video renders." : "Everything is written. Ready to create the course.")}
+              {blocker ?? (isVideo ? "All scripts approved. Creating the course starts the video renders and spends the estimated cost above." : "Everything is written. Ready to create the course.")}
             </p>
             <p className="text-xs text-muted">
               {ready} of {total} lessons ready{isVideo ? ` · ${scripts.length - unapproved} of ${scripts.length} scripts approved` : ""}

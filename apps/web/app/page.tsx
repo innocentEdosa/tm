@@ -172,7 +172,8 @@ export default function Home() {
       {/* ─── Header ─── */}
       <header className="sticky top-0 z-30 border-b border-border bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-          <span className="font-heading text-lg font-bold text-primary">GlacierHCM</span>
+          {/* eslint-disable-next-line @next/next/no-img-element -- static brand asset */}
+          <img src="/glacierhcm-logo.png" alt="GlacierHCM" className="h-6 w-auto" />
           <Link href="/login" className="btn btn-primary btn-md">
             Log in
           </Link>
@@ -509,12 +510,8 @@ export default function Home() {
       <footer className="bg-primary text-white">
         <div className="mx-auto max-w-6xl px-6 py-16">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-sm font-bold text-primary">
-                G
-              </span>
-              <span className="font-heading text-lg font-bold">GlacierHCM</span>
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element -- static brand asset */}
+            <img src="/glacierhcm-logo-on-dark.png" alt="GlacierHCM" className="h-6 w-auto" />
             <p className="mt-4 max-w-sm text-sm text-slate-300">
               Training, assessments, and skills — aligned to business outcomes.
             </p>

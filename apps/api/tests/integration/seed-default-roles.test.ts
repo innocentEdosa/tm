@@ -79,6 +79,8 @@ describe("seedDefaultRolesForTenant", () => {
         // Business Objectives:
         "business_objective.manage",
         "business_objective.view",
+        // AI Usage Foundation (0216_seed_ai_usage_view_permission.sql):
+        "ai_usage.view",
       ].sort(),
     );
   });

@@ -69,6 +69,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
     session.permissions.includes("department.delete");
   const canViewDepartments = canManageDepartments || session.permissions.includes("department.view");
   const canManageForms = session.permissions.includes("forms.manage.tenant") || session.permissions.includes("forms.tenant.read");
+  const canViewAiUsage = session.permissions.includes("ai_usage.view");
   const canManageRoles = session.permissions.includes("manage_roles") || session.permissions.includes("roles.read");
   // Training Request spec (014, renamed by spec 020) — a pure viewer (training_request.view.all/
   // training_request.view.department, no manage grant) must still see this entry, same reasoning as
@@ -309,6 +310,18 @@ export default async function DashboardLayout({ children }: { children: React.Re
       label: "AI Activity",
       href: "/settings/ai-activity",
     });
+    // AI Usage Foundation Phase 2 — permission-gated (`ai_usage.view`), unlike AI Activity above:
+    // this surfaces the tenant's organization-wide token allowance/consumption, not just the
+    // current user's own conversation history, so it follows the same gating convention as
+    // Authentication/Forms rather than "AI Activity"'s unconditional one.
+    if (canViewAiUsage) {
+      settingsChildren.push({
+        key: "ai-usage",
+        icon: "sparkles",
+        label: "AI Usage",
+        href: "/settings/ai-usage",
+      });
+    }
 
     footerEntries.push({
       key: "settings",

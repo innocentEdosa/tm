@@ -1,5 +1,6 @@
 import { buildServer } from "./server";
 import { startTnaScheduler } from "./tna/tna-scheduler";
+import { startVideoWorker } from "./ai/video/video-worker";
 
 const PORT = parseInt(process.env.PORT ?? "3001", 10);
 
@@ -11,6 +12,7 @@ buildServer()
         process.exit(1);
       }
       startTnaScheduler(server);
+      startVideoWorker(server);
     });
   })
   .catch((err) => {

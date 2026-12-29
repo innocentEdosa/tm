@@ -52,6 +52,12 @@ export default async function PlatformLayout({ children }: { children: React.Rea
           href: "/admin/course-marketplace",
         },
         {
+          key: "ai-usage",
+          icon: "sparkles",
+          label: "AI Usage",
+          href: "/admin/ai-usage",
+        },
+        {
           key: "forms",
           icon: "fileText",
           label: "Forms",
@@ -70,7 +76,8 @@ export default async function PlatformLayout({ children }: { children: React.Rea
   return (
     <AppShell
       appMarkLabel="TM"
-      appName="TM"
+      appName="GlacierHCM"
+      brandLogoSrc="/glacierhcm-logo.png"
       navSections={navSections}
       identity={{ initial: session.name.charAt(0).toUpperCase(), primary: session.name, secondary: session.email }}
       logoutHref={`${API_BASE}/platform/logout`}

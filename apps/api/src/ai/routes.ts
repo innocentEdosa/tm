@@ -7,6 +7,7 @@ import { buildToolContext } from "./tool-context";
 import { listTools, describeToolForProvider, getTool } from "./tool-registry";
 import { invokeTool, confirmToolExecution, rejectToolExecution, ToolNotFoundError, ToolPermissionDeniedError, ToolInputInvalidError, ToolAlreadyResolvedError, ToolExpiredError } from "./execution-state-machine";
 import { invokeAi, AiNotConfiguredError, AiProviderError, AiTimeoutError } from "./provider/invoke-ai";
+import { AiUsageDisabledError, AiQuotaExceededError, AiMonetaryLimitExceededError, AiWorkflowBudgetExceededError } from "./usage/errors";
 import { zodToJsonSchema } from "./provider/zod-to-json-schema";
 import type { ChatMessage, ChatToolCall } from "./provider/ai-provider";
 import type { ToolContext } from "./types";
@@ -26,13 +27,40 @@ const SYSTEM_PROMPT =
  * via `handleToolInputInvalid`, since a confirm-time failure has no "next turn" for a model to
  * recover on, but an in-chat one does. Exported so `course-generation-routes.ts` (a one-shot, no-chat
  * caller of the same `invokeAi`/`invokeTool`/`confirmToolExecution` primitives) reuses this exact
- * mapping instead of a second copy. */
+ * mapping instead of a second copy.
+ *
+ * AI Usage Foundation Phase 4 — `AiUsageDisabledError`/`AiQuotaExceededError` are thrown by
+ * `invokeAi`/`invokeAiStream` themselves (`ai/provider/invoke-ai.ts`), before any provider request
+ * is ever initiated, whenever a tenant's `enforcement_mode` is `'enforced'` (every tenant's
+ * default remains `'tracking_only'`, where these are never thrown). Each reply's `code` field is
+ * this layer's machine-readable discriminator (spec: "consistent, machine-readable backend error
+ * codes") — additive to the existing `{ success, message }` shape, same as `ToolInputInvalidError`'s
+ * own extra `issues` field above, so no existing client that only reads `message` breaks. */
 export function sendAiError(reply: FastifyReply, err: unknown) {
   if (err instanceof ToolNotFoundError) return reply.code(404).send({ success: false, message: err.message });
   if (err instanceof ToolPermissionDeniedError) return reply.code(403).send({ success: false, message: err.message });
   if (err instanceof ToolInputInvalidError) return reply.code(400).send({ success: false, message: "Invalid tool input", issues: err.issues });
   if (err instanceof ToolAlreadyResolvedError) return reply.code(409).send({ success: false, message: err.message });
   if (err instanceof ToolExpiredError) return reply.code(410).send({ success: false, message: err.message });
+  if (err instanceof AiUsageDisabledError) {
+    return reply.code(403).send({ success: false, message: "Your organization's AI features are currently disabled. Contact your administrator for details.", code: "ai_usage_disabled" });
+  }
+  if (err instanceof AiQuotaExceededError) {
+    return reply
+      .code(429)
+      .send({ success: false, message: "Your organization has reached its monthly AI usage limit. Please contact your administrator or try again when your allowance renews.", code: "ai_quota_exceeded" });
+  }
+  if (err instanceof AiMonetaryLimitExceededError) {
+    // Deliberately the same wording as the token-quota message above — internal cost figures are
+    // never surfaced to tenant users (spec: "internal provider costs... should not be exposed to
+    // tenants by default"), only the machine-readable `code` distinguishes the two causes.
+    return reply
+      .code(429)
+      .send({ success: false, message: "Your organization has reached its monthly AI usage limit. Please contact your administrator or try again when your allowance renews.", code: "ai_monetary_limit_reached" });
+  }
+  if (err instanceof AiWorkflowBudgetExceededError) {
+    return reply.code(429).send({ success: false, message: "This request used more AI resources than allowed and was stopped. Try a smaller request.", code: "ai_workflow_budget_exceeded" });
+  }
   if (err instanceof AiNotConfiguredError) return reply.code(503).send({ success: false, message: "AI is not available right now." });
   if (err instanceof AiTimeoutError) return reply.code(504).send({ success: false, message: "The AI took too long to respond. Try again." });
   if (err instanceof AiProviderError) return reply.code(502).send({ success: false, message: "Something went wrong. Please try again." });
@@ -284,7 +312,10 @@ const aiRoutes: FastifyPluginAsync = async (fastify) => {
       
       let result;
       try {
-        result = await invokeAi({ messages: [{ role: "system", content: systemPrompt }, ...history], tools: toolSpecs });
+        result = await invokeAi(
+          { messages: [{ role: "system", content: systemPrompt }, ...history], tools: toolSpecs },
+          { tenantId: ctx.tenantId, userId: ctx.userId, feature: "assistant_chat", workflowId: conversation.id, pool: request.server.pg.pool },
+        );
       } catch (err) {
         return sendAiError(reply, err);
       }
@@ -336,14 +367,17 @@ const aiRoutes: FastifyPluginAsync = async (fastify) => {
         // and OpenAI require a role:"tool" result to be paired with a matching tool_use/tool_calls
         // entry on the immediately preceding assistant message, not merely preceded by one.
         try {
-          const followUp = await invokeAi({
-            messages: [
-              { role: "system", content: systemPrompt },
-              ...history,
-              { role: "assistant", content: result.content ?? "", toolCalls: [{ id: call.id, name: call.name, arguments: call.arguments }] },
-              { role: "tool", toolCallId: call.id, content: JSON.stringify(invocation.output) },
-            ],
-          });
+          const followUp = await invokeAi(
+            {
+              messages: [
+                { role: "system", content: systemPrompt },
+                ...history,
+                { role: "assistant", content: result.content ?? "", toolCalls: [{ id: call.id, name: call.name, arguments: call.arguments }] },
+                { role: "tool", toolCallId: call.id, content: JSON.stringify(invocation.output) },
+              ],
+            },
+            { tenantId: ctx.tenantId, userId: ctx.userId, feature: "assistant_chat_followup", workflowId: conversation.id, pool: request.server.pg.pool },
+          );
           assistantContent = followUp.content ?? JSON.stringify(invocation.output);
         } catch {
           assistantContent = JSON.stringify(invocation.output);
